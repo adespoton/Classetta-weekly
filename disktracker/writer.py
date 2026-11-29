@@ -1,8 +1,27 @@
 """DiskTracker 2 .dtc format writer."""
 
+import dataclasses
 import struct
 from typing import List, Union
-from .disktracker import Disk, Item, HEADER_SIZE, _wide_tail
+from .disktracker import (
+    Disk, Item, HEADER_SIZE, V1_HEADER_SIZE, V1_VOLUME_SIZE, _wide_tail,
+)
+
+PAGE_SIZE = 4096
+
+
+class DirtyPages:
+    """Track which 4 KiB pages a patch touches."""
+
+    def __init__(self, size: int):
+        self.size = size
+        self.pages: set[int] = set()
+
+    def add(self, start: int, end: int) -> None:
+        if end <= start:
+            return
+        self.pages.update(range(start // PAGE_SIZE,
+                                (end - 1) // PAGE_SIZE + 1))
 
 
 def _utf8_prefix(text: str, limit: int) -> bytes:
@@ -16,11 +35,189 @@ def _utf8_prefix(text: str, limit: int) -> bytes:
         out += piece
     return out
 
-def write_dtc(items: List[Union[Item, dict]]) -> bytes:
+def write_dtc_v1(items: List[Union[Item, dict]]) -> bytes:
+    """Write DiskTracker 1.x records from an item list.
+
+    This is a conversion writer, not a byte-preserving one: 1.x stores
+    less metadata than 2.x, so notes and other extended data are lost.
+    """
+    out = bytearray(V1_HEADER_SIZE)
+    out[0:8] = b'disktrak'
+    struct.pack_into('>I', out, 0x0C, 1)
+
+    groups: list[tuple[Item, list[Item]]] = []
+    for item in items:
+        if isinstance(item, Item) and item.kind == 'disk':
+            groups.append((item, []))
+        elif isinstance(item, Item) and groups:
+            groups[-1][1].append(item)
+    if not groups:
+        groups.append((Item(kind='disk', name='Untitled Disk'), []))
+
+    for disk, children in groups:
+        vol = bytearray(V1_VOLUME_SIZE)
+        struct.pack_into('>H', vol, 0, 0xa000)
+        vol[2:6] = b'\xff\xff\xff\xff'
+        struct.pack_into('>I', vol, 0x12, max(disk.created, 0xa0000000))
+        struct.pack_into('>I', vol, 0x16, max(disk.modified, 0xa0000000))
+        struct.pack_into('>H', vol, 0x1A, 0)
+        struct.pack_into('>I', vol, 0x1C, len(children))
+        struct.pack_into('>I', vol, 0x20, max(1, len(children)))
+        name = disk.name.replace(':', '?').encode('mac_roman', 'replace')[:39]
+        vol[0x24] = len(name)
+        vol[0x25:0x25 + len(name)] = name
+        out.extend(vol)
+
+        for it in children:
+            folder = it.kind == 'folder'
+            typ = it.type or (b'\x00\x00\xff\xff' if folder else b'TEXT')
+            cre = it.creator or b'MACS'
+            rec = bytearray(36)  # fixed fields; name length follows at +36
+            struct.pack_into('>H', rec, 0, 0x8000 if folder else 0)
+            rec[2:6] = typ
+            rec[6:10] = cre
+            struct.pack_into('>I', rec, 10,
+                             min(max(int(it.size), 0), 0xFFFFFFFF))
+            struct.pack_into('>I', rec, 14, it.parent)
+            struct.pack_into('>I', rec, 18, it.created or 0xa0000000)
+            struct.pack_into('>I', rec, 22, it.modified or 0xa0000000)
+            struct.pack_into('>H', rec, 26, it.depth)
+            struct.pack_into('>I', rec, 28, it.items)
+            struct.pack_into('>I', rec, 32, it.descendants)
+            nb = it.name.replace(':', '?').encode('mac_roman', 'replace')[:39]
+            out.extend(rec)
+            out.append(len(nb))
+            out.extend(nb)
+    return bytes(out)
+
+
+def catalog_version(data: bytes) -> int:
+    """1 for a DiskTracker 1.x catalog, 2 for a 2.x one."""
+    if data[:8] == b'disktrak' and len(data) >= 16:
+        return struct.unpack_from('>I', data, 12)[0]
+    return 1
+
+
+def _item_record(it: Item) -> bytes:
+    """Build one item record from fields (used when ``raw`` is absent)."""
+    # dt2 stores sizes as unsigned 32-bit ints. Nested image indexes can
+    # sum past that limit; clamp rather than crash the whole scan.
+    if it.size < 0 or it.size > 0xFFFFFFFF:
+        it.size = min(max(int(it.size), 0), 0xFFFFFFFF)
+    is_folder = (it.kind == 'folder')
+    typ = it.type if it.type else (b'????' if not is_folder else b'\x00\x00\xff\xff')
+    tail_len = 5 if (is_folder or _wide_tail(typ)) else 1
+    cre = it.creator if it.creator else b'MACS'
+
+    nb = it.name.encode('mac_roman', 'replace')
+    if len(nb) > 63 or ':' in it.name:
+        full = it.name.encode('utf-8')
+        if len(full) > 255:
+            raise ValueError(f"the name {it.name!r} is too long for a Disk Tracker catalog (over 255 bytes encoded)")
+        front = bytearray(39)
+        if it.front:
+            front[:len(it.front)] = it.front
+        else:
+            front[38] = 0x00
+        struct.pack_into('>4s', front, 1, typ)
+        struct.pack_into('>4s', front, 5, cre)
+        struct.pack_into('>I', front, 13, it.size)
+        struct.pack_into('>I', front, 17, it.parent)
+        struct.pack_into('>I', front, 21, it.created)
+        struct.pack_into('>I', front, 25, it.modified)
+        struct.pack_into('>H', front, 29, it.depth)
+        struct.pack_into('>I', front, 31, it.items)
+        struct.pack_into('>I', front, 35, it.descendants)
+        name1 = _utf8_prefix(it.name, 31)
+        rec = bytes(front) + b'\xe1' + name1.ljust(31, b'\x00') + b'\x00'
+        rec += b'\x80' + b'\x00' * 6 + bytes([len(full)])
+        return rec + full + b'\x00'
+
+    rec_len = 39 + 1 + len(nb) + tail_len
+    item_b = bytearray(rec_len)
+    if it.front:
+        item_b[:len(it.front)] = it.front
+    else:
+        item_b[38] = 0x00
+    struct.pack_into('>4s', item_b, 1, typ)
+    struct.pack_into('>4s', item_b, 5, cre)
+    struct.pack_into('>I', item_b, 13, it.size)
+    struct.pack_into('>I', item_b, 17, it.parent)
+    struct.pack_into('>I', item_b, 21, it.created)
+    struct.pack_into('>I', item_b, 25, it.modified)
+    struct.pack_into('>H', item_b, 29, it.depth)
+    struct.pack_into('>I', item_b, 31, it.items)
+    struct.pack_into('>I', item_b, 35, it.descendants)
+    lb = 39
+    item_b[lb] = len(nb)
+    item_b[lb+1:lb+1+len(nb)] = nb
+    if it.tail:
+        item_b[lb+1+len(nb):lb+1+len(nb)+len(it.tail)] = it.tail
+    return bytes(item_b)
+
+
+def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
+              stats: dict = None, patch_counts: bool = False) -> bytes:
     """Generate a valid DiskTracker 2 .dtc byte string from items.
 
     Each disk record owns the non-disk items that follow it in the
-    list, in order: a multi-disk list becomes a multi-disk file."""
+    list, in order: a multi-disk list becomes a multi-disk file.
+
+    Pass ``original`` to keep an existing catalog byte-for-byte: the
+    original header, every recorded ``Item.raw`` record and the trailing
+    bytes are reused. Items without ``raw`` are rebuilt from their
+    fields, so an edit can be introduced by clearing that item's raw
+    bytes.
+    """
+    if original is not None:
+        # Patch the original bytes instead of rebuilding the file. This
+        # keeps trailers, zero padding and print tickets that the parser
+        # does not model. An item with raw bytes is copied verbatim; an
+        # edited item (raw cleared) is rebuilt in place.
+        patches = []
+        for i in items:
+            if (isinstance(i, Item) and getattr(i, 'offset', 0) >= 0
+                    and getattr(i, 'end', 0) > getattr(i, 'offset', 0)):
+                if getattr(i, "deleted", False):
+                    patches.append((i.offset, i.end, b""))
+                    continue
+                repl = i.raw if i.raw else _item_record(i)
+                patches.append((i.offset, i.end, repl))
+        if patches and len(patches) == len(items):
+            view = memoryview(original)
+            dirty = DirtyPages(len(original))
+            counts = {}
+            if patch_counts:
+                current = None
+                for entry in items:
+                    if (getattr(entry, "kind", "") == "disk"
+                            and getattr(entry, "depth", 0) == 0):
+                        current = getattr(entry, "offset", -1)
+                        if current >= 0:
+                            counts[current] = 0
+                    elif (current is not None and current >= 0
+                          and not getattr(entry, "deleted", False)):
+                        counts[current] += 1
+            out = bytearray()
+            pos = 0
+            for start, end, repl in sorted(patches):
+                if start < pos:
+                    continue
+                if start in counts:
+                    updated = bytearray(repl)
+                    if len(updated) >= 0x18:
+                        struct.pack_into(">I", updated, 0x14, counts[start])
+                    repl = bytes(updated)
+                out.extend(view[pos:start])
+                out.extend(repl)
+                dirty.add(start, end)
+                pos = end
+            out.extend(view[pos:])
+            if stats is not None:
+                stats["dirty_pages"] = dirty.pages
+                stats["page_size"] = PAGE_SIZE
+            return bytes(out)
+
     # Build header (constant block of 0x2F0 bytes, magic 'disktrak')
     header = bytearray(HEADER_SIZE)
     header[0:8] = b'disktrak'
@@ -31,21 +228,37 @@ def write_dtc(items: List[Union[Item, dict]]) -> bytes:
     groups: list[tuple[Item, list[Item]]] = []
     orphans: list[Item] = []
     for i in items:
-        if isinstance(i, Item) and i.kind == 'disk':
+        if (isinstance(i, Item) and i.kind == 'disk'
+                and getattr(i, 'depth', 0) == 0):
             groups.append((i, []))
         elif isinstance(i, Item) and groups:
             groups[-1][1].append(i)
         elif isinstance(i, Item):
             orphans.append(i)
-    if orphans or not groups:
+    if orphans:
         # Items have no disk record ahead of them: give them a default
         # root disk rather than dropping them silently.
-        groups.insert(0, (Item(kind='disk', name='Untitled Disk', offset=HEADER_SIZE), orphans))
+        groups.insert(0, (Item(kind='disk', name='Untitled Disk',
+                               offset=HEADER_SIZE, items=len(orphans)),
+                          orphans))
+    elif not groups and items:
+        # A lone disk record with no children: keep it but ensure the
+        # count is detectable (the parser requires >= 1).
+        groups.append((items[0], []))
 
-    out = bytearray(header)
+    preserve = bool(original)
+    out = bytearray(original[:HEADER_SIZE]) if preserve else bytearray(header)
 
     # For each disk, write disk record + suffix + its items
     for disk, disk_items in groups:
+        if preserve and isinstance(disk, Item) and disk.raw:
+            out.extend(disk.raw)
+            for it in disk_items:
+                if isinstance(it, Item) and it.raw:
+                    out.extend(it.raw)
+                else:
+                    out.extend(_item_record(it))
+            continue
         # A disk record carries its name raw and its echo at +0x19; the
         # parser caps the name at 63 bytes and refuses a ':', and detection
         # needs the echo, so the name fits the space before the raw-name
@@ -78,76 +291,21 @@ def write_dtc(items: List[Union[Item, dict]]) -> bytes:
 
         out.extend(d_rec)
 
+        # dt2 requires the first record under a disk at depth 1. Archive
+        # layers can arrive with depths starting at 2 or higher; renumber
+        # them relative to this disk's shallowest record.
+        deepest_base = min((it.depth for it in disk_items), default=1)
         for it in disk_items:
-            # Item record layout
-            is_folder = (it.kind == 'folder')
-            typ = it.type if it.type else (b'FNDR' if not is_folder else b'\x00\x00\xff\xff')
-            # Tail length must match the parser's rule for the record
-            # family: the embedded/no-type family (or folders) carries a
-            # 5-byte tail even for files.
-            tail_len = 5 if (is_folder or _wide_tail(typ)) else 1
+            if (deepest_base > 1 and it.depth >= deepest_base
+                    and not (preserve and getattr(it, "raw", b""))):
+                it = dataclasses.replace(it, depth=it.depth - deepest_base + 1)
+            out.extend(_item_record(it))
 
-            cre = it.creator if it.creator else b'MACS'
-
-            nb = it.name.encode('mac_roman', 'replace')
-            if len(nb) > 63 or ':' in it.name:
-                # The long-name variant: 39-byte front, 0xe1 marker at
-                # the length byte, 31-byte UTF-8 name1 (NUL-padded), a
-                # NUL, an 8-byte meta whose last byte is the full-name
-                # length, then the full UTF-8 name and a NUL.
-                full = it.name.encode('utf-8')
-                if len(full) > 255:
-                    raise ValueError(f"the name {it.name!r} is too long for a Disk Tracker catalog (over 255 bytes encoded)")
-                front = bytearray(39)
-                if it.front:
-                    front[:len(it.front)] = it.front
-                else:
-                    front[38] = 0x00
-                struct.pack_into('>4s', front, 39 - 38, typ)
-                struct.pack_into('>4s', front, 39 - 34, cre)
-                struct.pack_into('>I', front, 39 - 26, it.size)
-                struct.pack_into('>I', front, 39 - 22, it.parent)
-                struct.pack_into('>I', front, 39 - 18, it.created)
-                struct.pack_into('>I', front, 39 - 14, it.modified)
-                struct.pack_into('>H', front, 39 - 10, it.depth)
-                struct.pack_into('>I', front, 39 - 8, it.items)
-                struct.pack_into('>I', front, 39 - 4, it.descendants)
-                name1 = _utf8_prefix(it.name, 31)
-                rec = bytes(front) + b'\xe1' + name1.ljust(31, b'\x00') + b'\x00'
-                rec += b'\x80' + b'\x00' * 6 + bytes([len(full)])
-                rec += full + b'\x00'
-                out.extend(rec)
-                continue
-
-            rec_len = 39 + 1 + len(nb) + tail_len
-            item_b = bytearray(rec_len)
-
-            # front byte
-            if it.front:
-                item_b[:len(it.front)] = it.front
-            else:
-                item_b[38] = 0x00
-
-            # type/creator/size/parent/created/modified/depth/items/descendants
-            struct.pack_into('>4s', item_b, 39 - 38, typ)
-            struct.pack_into('>4s', item_b, 39 - 34, cre)
-            struct.pack_into('>I', item_b, 39 - 26, it.size)
-            struct.pack_into('>I', item_b, 39 - 22, it.parent)
-            struct.pack_into('>I', item_b, 39 - 18, it.created)
-            struct.pack_into('>I', item_b, 39 - 14, it.modified)
-            struct.pack_into('>H', item_b, 39 - 10, it.depth)
-            struct.pack_into('>I', item_b, 39 - 8, it.items)
-            struct.pack_into('>I', item_b, 39 - 4, it.descendants)
-
-            # name len & bytes
-            lb = 39
-            item_b[lb] = len(nb)
-            item_b[lb+1:lb+1+len(nb)] = nb
-
-            # tail
-            if it.tail:
-                item_b[lb+1+len(nb):lb+1+len(nb)+len(it.tail)] = it.tail
-
-            out.extend(item_b)
+    if preserve:
+        # Print tickets, padding and anything after the last record are
+        # not modeled; keep the original tail verbatim.
+        last_end = max((i.end for i in items if getattr(i, 'end', 0)), default=0)
+        if last_end and last_end < len(original):
+            out.extend(original[last_end:])
 
     return bytes(out)

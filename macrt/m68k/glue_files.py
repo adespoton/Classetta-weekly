@@ -738,14 +738,14 @@ def _status(t, pb, immed):
 
 for _word, _fn, *_args in (
         (0xA000, _open, False), (0xA001, _close), (0xA002, _read), (0xA003, _write),
+        (0xA004, _control), (0xA005, _status), (0xA006, _kill_io),
         (0xA007, _get_vinfo), (0xA008, _create), (0xA009, _delete), (0xA00A, _open, True),
         (0xA00B, _rename), (0xA00C, _get_finfo), (0xA00D, _set_finfo), (0xA00E, _unmount_vol),
         (0xA00F, _mount_vol), (0xA010, _allocate), (0xA011, _get_eof), (0xA012, _set_eof),
         (0xA013, _flush_vol), (0xA014, _get_vol), (0xA015, _set_vol), (0xA017, _eject),
         (0xA018, _get_fpos),
         (0xA041, _set_lock, True), (0xA042, _set_lock, False), (0xA043, _set_fvers),
-        (0xA044, _set_fpos), (0xA045, _flush_file), (0xA004, _control), (0xA005, _status),
-        (0xA006, _kill_io)):
+        (0xA044, _set_fpos), (0xA045, _flush_file)):
     _os(_word, _fn, *_args)
 
 

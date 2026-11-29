@@ -10,7 +10,7 @@ import struct
 import pytest
 
 from disktracker import Item, parse_dtc, write_dtc
-from disktracker.disktracker import HEADER_SIZE, _type_ok
+from disktracker.disktracker import HEADER_SIZE, _parse_item_at
 
 
 def _header() -> bytes:
@@ -234,9 +234,35 @@ def test_junk_before_first_item_is_skipped():
     assert [r.name for r in recs] == ['Synth Disk', 'alpha.txt', 'beta.txt']
 
 
-def test_unprintable_type_is_rejected():
-    assert not _type_ok(b'\x01\x02\x03\x04', b'MACS')
-    assert not _type_ok(b'\x7f\x01\x02\x03', b'MACS')
+def test_oversized_folder_size_is_clamped():
+    from disktracker.writer import _item_record
+
+    huge = Item(kind="folder", name="Big", depth=1, size=51_708_091_006)
+    record = _item_record(huge)
+    assert struct.unpack_from(">I", record, 13)[0] == 0xFFFFFFFF
+    assert huge.size == 0xFFFFFFFF
+
+
+def test_padding_after_first_item_is_tolerated():
+    # A real catalog from the 2022 Garden archive has four pad bytes
+    # between its first item and its successor.
+    body = (_header() + _disk_record('Padded Disk', 2)
+            + _item('alpha.txt') + b'\x00' * 4 + _item('beta.txt')
+            + b'\xff' * 8)
+    assert [i.name for i in parse_dtc(body)] == [
+        'Padded Disk', 'alpha.txt', 'beta.txt']
+
+
+def test_control_byte_types_need_clean_name():
+    # The ASR catalog really uses b'\nWP1' / b'BWC\x00' on ordinary names.
+    good = _item('Award Template', typ=b'\nWP1', creator=b'BWC\x00')
+    parsed = _parse_item_at(good, 0)
+    assert parsed is not None and parsed[0].name == 'Award Template'
+
+    # The same odd type over a binary name is a phantom record.
+    bad = _front(b'\x01\x02\x03\x04', b'MACS') + bytes([4])
+    bad += b'\x00\x01\x02\x03' + b'\x00'
+    assert _parse_item_at(bad, 0) is None
 
 
 def _v1_catalog(disk_name: str, items: list) -> bytes:

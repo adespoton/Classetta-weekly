@@ -78,6 +78,7 @@ def _volume_tree(vol: machfs.Volume):
     def node_dict(name, node):
         if isinstance(node, machfs.Folder):
             return {'kind': 'folder', 'name': name,
+                    'finder_flags': getattr(node, 'flags', 0),
                     'crdate': getattr(node, 'crdate', 0),
                     'mddate': getattr(node, 'mddate', 0),
                     'children': [node_dict(n, c) for n, c in node.items()]}
@@ -85,6 +86,7 @@ def _volume_tree(vol: machfs.Volume):
                 'type': bytes(getattr(node, 'type', b'????')),
                 'creator': bytes(getattr(node, 'creator', b'????')),
                 'size': sum(node.sizes()),
+                'finder_flags': getattr(node, 'flags', 0),
                 'crdate': getattr(node, 'crdate', 0),
                 'mddate': getattr(node, 'mddate', 0),
                 'children': []}
@@ -101,6 +103,8 @@ def _volume_tree(vol: machfs.Volume):
 # ---------------------------------------------------------------------------
 def _read_fs(data: bytes, stem: str):
     """The image's filesystem as (name, created, modified, root tree):
+
+    UDIF ``.dmg`` files are unwrapped first, then read as HFS/HFS+/ISO.
     HFS first (a hybrid disc's Mac view is the HFS one), then
     HFS Plus, then ISO 9660.  The HFS and HFS Plus readers are
     macrt's canonical ones; MFS is recognized and refused.
@@ -112,6 +116,14 @@ def _read_fs(data: bytes, stem: str):
     own reader used to produce.  vol.crdate is the exception: read_hfsplus
     leaves it raw GMT.  Whether that asymmetry stands is task 4.5's
     open question, not settled here."""
+    if len(data) >= 512 and data[-512:-508] == b"koly":
+        from macrt.dmg import read_udif
+        return _read_fs(read_udif(data), stem)
+    # Disk Copy 4.2 wraps the volume in a 64-byte Pascal-name header
+    # followed by sizes/checksums; the volume starts at 0x54.
+    if (len(data) >= 0x454 and 1 <= data[0] <= 63
+            and data[0x54 + 1024:0x54 + 1026] == b"BD"):
+        return _read_fs(data[0x54:], stem)
     try:
         vol = _read_hfs(data)           # scans for the MDB itself
         return _volume_tree(vol)
@@ -149,6 +161,7 @@ def _emit(node: dict, depth: int) -> list[Item]:
     if node['kind'] == 'file':
         return [Item(kind='file', name=node['name'], type=node['type'],
                      creator=node['creator'], size=node['size'], depth=depth,
+                     finder_flags=node.get('finder_flags', 0),
                      created=node['crdate'], modified=node['mddate'])]
     kids: list[Item] = []
     for child in node['children']:
@@ -156,6 +169,7 @@ def _emit(node: dict, depth: int) -> list[Item]:
     folder = Item(kind='folder', name=node['name'],
                   size=sum(k.size for k in kids), depth=depth,
                   items=len(node['children']), descendants=len(kids),
+                  finder_flags=node.get('finder_flags', 0),
                   created=node['crdate'], modified=node['mddate'])
     return [folder, *kids]
 

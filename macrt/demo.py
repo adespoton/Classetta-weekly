@@ -19,6 +19,9 @@ Or run a real 68k application instead (see docs/running-apps.md):
     python -m macrt App.bin --filer          # show it in a Filer window instead
     python -m macrt App.bin --trace-traps    # log every trap it calls
     python -m macrt App.bin --system System  # with a real System file
+    python -m macrt App.bin --inject doc.txt:Note.txt --dump-volume out.dsk
+                                              # put a file on Macintosh HD and
+                                              # save that disk when the app quits
 """
 
 from __future__ import annotations
@@ -328,6 +331,11 @@ def parse_args(argv=None):
     ap.add_argument("--system", metavar="FILE",
                     help="a real System file, or a disk image holding one, in place of the "
                          "built-in empty one")
+    ap.add_argument("--inject", metavar="FILE[:NAME]", action="append", default=[],
+                    help="copy a host file onto the boot volume (Macintosh HD) before "
+                         "launching; repeat it to add several")
+    ap.add_argument("--dump-volume", metavar="IMAGE.dsk",
+                    help="write the boot volume to a raw HFS disk image when the app exits")
     args = ap.parse_args(argv)
     if args.memory is not None and args.memory <= 0:
         ap.error("--memory is a size in K, more than 0")
@@ -484,6 +492,11 @@ def main(argv=None) -> int:
         print(f"macrt: {e}", file=sys.stderr)
         return 2
     display.show()
+    if args.inject:
+        from .dump_volume import inject_files
+
+        names = inject_files(display.system.files.boot, args.inject)
+        print(f"Injected into Macintosh HD: {', '.join(names)}")
     if targets or filers:
         logging.basicConfig(format="macrt: %(message)s")
         logging.getLogger("macrt").setLevel(logging.DEBUG if args.trace_traps else logging.INFO)
@@ -530,13 +543,18 @@ def main(argv=None) -> int:
     heartbeat.timeout.connect(lambda: None)
     heartbeat.start()
     status = app.exec()
-    return finish(display, status)
+    return finish(display, status, dump_volume=args.dump_volume)
 
 
-def finish(display: Display, status: int) -> int:
+def finish(display: Display, status: int, dump_volume=None) -> int:
     """After the Qt event loop ends: finish the shutdown, wait for the
     applications' threads, and, when Special > Restart asked for it,
     run the original command again with the same parameters."""
+    if dump_volume:
+        from .dump_volume import write_volume
+
+        image = write_volume(display.system.files.boot, dump_volume)
+        print(f"Dumped Macintosh HD to {image}")
     display.shutdown(quit_app=False)
     display.join()
     if display.restarting:

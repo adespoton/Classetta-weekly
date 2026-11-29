@@ -26,6 +26,23 @@ except LookupError:
     def _decode_mac_roman(b: bytes) -> str:
         return b.decode('latin-1', 'replace')
 
+@dataclass(slots=True)
+class RecordRef:
+    """Cheap index entry for one record; no Item object is built."""
+    offset: int
+    end: int
+    depth: int
+    kind: str
+    name: str
+    size: int = 0
+    type: bytes = b""
+    creator: bytes = b""
+    items: int = 0
+    descendants: int = 0
+    created: int = 0
+    modified: int = 0
+
+
 @dataclass
 class Disk:
     name: str
@@ -52,10 +69,16 @@ class Item:
     tail: bytes = b''
     front: bytes = b''
     suffix: bytes = b''
+    # Exact bytes of the original record, used by write_dtc_preserving
+    # so an unmodified catalog round-trips byte-for-byte.
+    raw: bytes = b''
+    end: int = 0
+    finder_flags: int = 0  # Platterdex display metadata, not a dt2 field
+    deleted: bool = False  # Platterdex update marker: omit this record
 
 def parse_dtc(data: bytes) -> List[Item]:
     """Parse a .dtc or .dt1 file (auto-detecting 1.x or 2.x format)."""
-    if data.startswith(b'disktrak'):
+    if data[:8] == b'disktrak':
         if len(data) >= 0x10 and struct.unpack('>I', data[12:16])[0] == 1:
             return parse_dtc_v1(data)
         return _parse_dtc_v2(data)
@@ -91,7 +114,7 @@ def _v1_scan(data: bytes, start: int, limit: int) -> Union[int, None]:
 
 def parse_dtc_v1(data: bytes) -> List[Item]:
     """Parse Disk Tracker 1.x format files (lacking comments, notes, and large volume extensions)."""
-    if not data.startswith(b'disktrak') or len(data) < V1_HEADER_SIZE:
+    if data[:8] != b'disktrak' or len(data) < V1_HEADER_SIZE:
         return []
     out: List[Item] = []
     off = V1_HEADER_SIZE if _v1_volume_ok(data, V1_HEADER_SIZE) else _v1_scan(data, V1_HEADER_SIZE, V1_SCAN_LIMIT)
@@ -112,6 +135,8 @@ def parse_dtc_v1(data: bytes) -> List[Item]:
             items=desc,          # total descendants count for v2 parity
             descendants=items,   # immediate children count
             front=rec,
+            raw=data[off:off + V1_VOLUME_SIZE],
+            end=off + V1_VOLUME_SIZE,
         )
         out.append(disk_item)
         off += V1_VOLUME_SIZE
@@ -153,6 +178,8 @@ def parse_dtc_v1(data: bytes) -> List[Item]:
                 items=items_c,
                 descendants=desc_c,
                 front=it_bytes[:V1_ITEM_BASE],
+                raw=data[off:off + V1_ITEM_BASE + iln],
+                end=off + V1_ITEM_BASE + iln,
             )
             out.append(item)
             off += V1_ITEM_BASE + iln
@@ -176,7 +203,7 @@ def _is_disk_record(data: bytes, off: int) -> bool:
     if data[off + 1:off + 5] != b'\x00\x00\x00\x00':
         return False
     count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
-    if not (1 <= count <= 500_000):
+    if not (1 <= count <= 1_000_000):
         return False
     nlen = data[off + 0x52]
     if not (1 <= nlen <= 63):
@@ -184,12 +211,26 @@ def _is_disk_record(data: bytes, off: int) -> bool:
     if off + 0x53 + nlen > len(data):
         return False
     name = data[off + 0x53:off + 0x53 + nlen]
-    if not _name_ok(name):
+    if not _disk_name_ok(name):
         return False
     return data[off + 0x19:off + 0x19 + nlen] == name
 
 
 _NAME_CTRL_OK = frozenset(range(0x00, 0x20)) | {0x7F}
+
+
+def _disk_name_ok(name: bytes) -> bool:
+    """Disk records have printable names; binary junk can echo itself.
+
+    Requiring no embedded NUL and few control bytes rejects false disk
+    records found inside file data, whose name and +0x19 echo can still
+    happen to match.
+    """
+    core = name.rstrip(b"\x00")
+    if not core or b"\x00" in core or b"\x3a" in core:
+        return False
+    control = sum(1 for b in core if b < 0x20 or b == 0x7F)
+    return control <= max(1, len(core) // 10)
 
 
 def _name_ok(name: bytes) -> bool:
@@ -205,6 +246,28 @@ def _name_ok(name: bytes) -> bool:
     return b'\x3a' not in stripped
 
 
+def _plain_type(typ: bytes, creator: bytes) -> bool:
+    """True when both four-byte codes are printable MacRoman-ish bytes."""
+    return (all(32 <= b < 127 or b >= 0x80 for b in typ)
+            and all(32 <= b < 127 or b >= 0x80 for b in creator))
+
+
+def _name_clean(name: bytes) -> bool:
+    """Guard for records whose type/creator carry control bytes.
+
+    Export text from the original app shows real control-byte codes only
+    on ordinary printable names.  A phantom record found inside binary
+    data nearly always has a name full of NULs and control bytes.
+    """
+    core = name.rstrip(b'\x00')
+    if not core:
+        return False
+    trailing = len(name) - len(core)
+    control = sum(1 for b in core
+                  if (b < 0x20 and b not in (9, 10, 13)) or b == 0x7F)
+    return trailing <= 1 and control <= max(1, len(core) // 12)
+
+
 def _decode_name(b: bytes) -> str:
     try:
         return b.decode('utf-8')
@@ -213,7 +276,11 @@ def _decode_name(b: bytes) -> str:
 
 
 def _type_ok(typ: bytes, creator: bytes = b'') -> bool:
-    if typ == b'\x00\x00\x00\x00':
+    # Real DiskTracker catalogs contain four-byte type codes with control
+    # bytes: the ASR export alone has b'\nWP1' (307 items), b'\nWP2' (68)
+    # and creators such as b'\n\x1aWP'.  Printability cannot be required
+    # here; _parse_item_at checks the name instead when a type is odd.
+    if len(typ) == 4:
         return True
     if typ[2:] == b'\xff\xff':
         return True
@@ -260,7 +327,21 @@ def _front_fields(data: bytes, off: int) -> dict:
     }
 
 
-def _parse_item_at(data: bytes, off: int):
+# Item counts in a real catalog are bounded by the disk's item total;
+# the largest disk in the corpus holds 281,958 items.  Phantoms that
+# start inside binary data routinely carry 32-bit garbage here.
+MAX_ITEM_DEPTH = 64
+MAX_ITEM_COUNT = 1_000_000
+
+
+def _plausible_front(f: dict) -> bool:
+    """Reject records whose fixed fields are obviously binary garbage."""
+    return (1 <= f['depth'] <= MAX_ITEM_DEPTH
+            and f['items'] <= MAX_ITEM_COUNT
+            and f['descendants'] <= MAX_ITEM_COUNT)
+
+
+def _parse_item_at(data: bytes, off: int, lookahead: bool = True):
     """Parse item record at off. Returns (Item, next_offset) or None.
 
     Handles the long-name variant: 39-byte front, 0xe1 marker at the length
@@ -269,6 +350,8 @@ def _parse_item_at(data: bytes, off: int):
     if off + ITEM_FRONT + 2 > len(data):
         return None
     f = _front_fields(data, off)
+    if not _plausible_front(f):
+        return None
     typ = f['type']
     if not _type_ok(typ, f['creator']):
         return None
@@ -323,7 +406,10 @@ def _parse_item_at(data: bytes, off: int):
                 continue
             if fallback is None:
                 fallback = (name, next_off)
-            if next_off <= len(data) and (_parse_item_at(data, next_off) is not None or _is_disk_record(data, next_off)):
+            if next_off <= len(data) and (
+                    _is_disk_record(data, next_off)
+                    or (lookahead and _parse_ref(
+                        data, next_off, lookahead=False) is not None)):
                 picked = (name, next_off)
                 break
         if picked is None:
@@ -331,12 +417,15 @@ def _parse_item_at(data: bytes, off: int):
         if picked is None:
             return None
         name, next_off = picked
+        if not (_plain_type(typ, f['creator']) or _name_clean(name1)):
+            return None
         item = Item(kind='folder' if is_folder else 'file',
                     name=_decode_name(name.rstrip(b'\x00')), offset=off,
                     type=typ, creator=f['creator'], size=f['size'],
                     parent=f['parent'], created=f['created'], modified=f['modified'],
                     depth=f['depth'], items=f['items'], descendants=f['descendants'],
-                    tail=b'', front=data[off:lb + 1])
+                    tail=b'', front=data[off:lb + 1],
+                    raw=data[off:next_off], end=next_off)
         return item, next_off
     if not (1 <= ln <= 63):
         return None
@@ -344,6 +433,8 @@ def _parse_item_at(data: bytes, off: int):
         return None
     name_bytes = data[lb + 1:lb + 1 + ln]
     if not _name_ok(name_bytes):
+        return None
+    if not (_plain_type(typ, f['creator']) or _name_clean(name_bytes)):
         return None
     if lb + 1 + ln + tail_len > len(data):
         return None
@@ -353,8 +444,10 @@ def _parse_item_at(data: bytes, off: int):
                 parent=f['parent'], created=f['created'], modified=f['modified'],
                 depth=f['depth'], items=f['items'], descendants=f['descendants'],
                 tail=data[lb + 1 + ln:lb + 1 + ln + tail_len],
-                front=data[off:lb + 1])
-    return item, lb + 1 + ln + tail_len
+                front=data[off:lb + 1],
+                raw=data[off:lb + 1 + ln + tail_len],
+                end=lb + 1 + ln + tail_len)
+    return item, item.end
 
 
 def _is_item_start(data: bytes, off: int) -> bool:
@@ -381,14 +474,27 @@ def _find_first_item(data: bytes, after_name: int, max_scan: int = 5000) -> int 
     single phantom records in the header suffix pass a depth==1 test.
     """
     end = min(after_name + max_scan, len(data))
+    fallback = None
     for candidate in range(after_name, end):
         depth = int.from_bytes(data[candidate + 29:candidate + 31], 'big')
         if depth != 1:
             continue
         parsed = _parse_item_at(data, candidate)
-        if parsed is not None and _item_chain_ok(data, parsed):
+        if parsed is None:
+            continue
+        if _item_chain_ok(data, parsed):
             return candidate
-    return None
+        if fallback is None:
+            # Some catalogs have a few pad bytes between the first item
+            # and its successor. Accept a depth-1 record whose successor
+            # appears just past the gap, but only as a fallback.
+            nxt = parsed[1]
+            for probe in range(nxt, min(nxt + 16, len(data))):
+                if (_parse_item_at(data, probe) is not None
+                        or _is_disk_record(data, probe)):
+                    fallback = candidate
+                    break
+    return fallback
 
 
 def _parse_dtc_v2(data: bytes) -> List[Item]:
@@ -420,7 +526,9 @@ def _parse_dtc_v2(data: bytes) -> List[Item]:
         disk_rec = Item(kind='disk', name=name, offset=off, items=count,
                         created=struct.unpack('>I', data[off + 6:off + 10])[0],
                         modified=struct.unpack('>I', data[off + 10:off + 14])[0],
-                        suffix=data[after:first_item])
+                        suffix=data[after:first_item],
+                        front=data[off:after],
+                        raw=data[off:first_item], end=first_item)
         out.append(disk_rec)
         off = first_item
 
@@ -451,7 +559,103 @@ def _parse_dtc_v2(data: bytes) -> List[Item]:
                     break
             if nxt is None:
                 break
+            gap = data[off:nxt]
+            # A few pad bytes between records are not a missing item.
+            if not (len(gap) <= 16 and all(b == 0 for b in gap)):
+                count -= 1
             off = nxt
-            count -= 1
 
+    return out
+
+
+def _parse_ref(data: bytes, off: int, lookahead: bool = True):
+    """Parse a record into a RecordRef without allocating an Item."""
+    if off + ITEM_FRONT + 2 > len(data):
+        return None
+    f = _front_fields(data, off)
+    if not _plausible_front(f):
+        return None
+    typ = f['type']
+    if not _type_ok(typ, f['creator']):
+        return None
+    is_folder = typ[2:] == b'\xff\xff'
+    tail_len = 5 if _wide_tail(typ) else 1
+    lb = off + ITEM_FRONT
+    ln = data[lb]
+    if ln >= 0xC0:
+        # Long-name records are rare; reuse the full parser for them.
+        parsed = _parse_item_at(data, off, lookahead=lookahead)
+        if parsed is None:
+            return None
+        item, nxt = parsed
+        return RecordRef(off, nxt, f['depth'], item.kind, item.name,
+                         f['size'], typ, f['creator'], f['items'],
+                         f['descendants'], f['created'], f['modified'])
+    if not (1 <= ln <= 63):
+        return None
+    name_bytes = data[lb + 1:lb + 1 + ln]
+    if not _name_ok(name_bytes):
+        return None
+    if not (_plain_type(typ, f['creator']) or _name_clean(name_bytes)):
+        return None
+    end = lb + 1 + ln + tail_len
+    if end > len(data):
+        return None
+    return RecordRef(off, end, f['depth'],
+                     'folder' if is_folder else 'file',
+                     _decode_name(name_bytes.rstrip(b'\x00')),
+                     f['size'], typ, f['creator'], f['items'],
+                     f['descendants'], f['created'], f['modified'])
+
+
+def scan_records(data) -> List[RecordRef]:
+    """Walk a v2 catalog, collecting offsets and display fields only.
+
+    This is the index used by Platterdex's lazy document. It deliberately
+    does not build ``Item`` objects, so opening a large catalog is cheap.
+    """
+    out: List[RecordRef] = []
+    if data[:8] != b'disktrak' or data[12:16] == struct.pack('>I', 1):
+        return out
+    off = HEADER_SIZE
+    while off < len(data) - 0x52:
+        if not _is_disk_record(data, off):
+            off += 1
+            continue
+        count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
+        nlen = data[off + 0x52]
+        name = _decode_mac_roman(data[off + 0x53:off + 0x53 + nlen])
+        after = off + 0x53 + nlen
+        first = _find_first_item(data, after) if count > 0 else None
+        if first is None:
+            probe = after + 308
+            while probe < len(data) - 0x52 and not _is_disk_record(data, probe):
+                probe += 1
+            off = probe
+            continue
+        out.append(RecordRef(
+            off, first, 0, 'disk', name, items=count,
+            created=struct.unpack('>I', data[off + 6:off + 10])[0],
+            modified=struct.unpack('>I', data[off + 10:off + 14])[0]))
+        off = first
+        while count > 0 and off + 40 <= len(data):
+            if _is_disk_record(data, off):
+                break
+            ref = _parse_ref(data, off)
+            if ref is not None:
+                out.append(ref)
+                off = ref.end
+                count -= 1
+                continue
+            nxt = None
+            for probe in range(off + 1, min(off + 512, len(data) - 40)):
+                if _is_disk_record(data, probe) or _parse_ref(data, probe) is not None:
+                    nxt = probe
+                    break
+            if nxt is None:
+                break
+            gap = data[off:nxt]
+            if not (len(gap) <= 16 and all(b == 0 for b in gap)):
+                count -= 1
+            off = nxt
     return out

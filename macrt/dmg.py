@@ -182,55 +182,58 @@ def read_udif(data) -> bytes:
         raise DmgError("the UDIF image is damaged (the blkx table is missing from its property list)") from None
     if not isinstance(tables, list):
         raise DmgError("the UDIF image is damaged (the blkx table is not a list)")
-    if len(tables) != 1:
-        raise DmgError(f"the UDIF image is unsupported (it carries {len(tables)} block tables)")
-    entry = tables[0]
-    payload = entry.get("Data") if isinstance(entry, dict) else None
-    if not isinstance(payload, (bytes, bytearray)):
-        raise DmgError("the UDIF image is damaged (a block table has no data)")
-    start_sector, table_sectors, runs = _mish(bytes(payload), "blkx")
+    end_sector = 0
+    for entry in tables:
+        payload = entry.get("Data") if isinstance(entry, dict) else None
+        if not isinstance(payload, (bytes, bytearray)):
+            raise DmgError("the UDIF image is damaged (a block table has no data)")
+        sect, table_sectors, _ = _mish(bytes(payload), "blkx")
+        end_sector = max(end_sector, sect + table_sectors)
     if sector_count == 0:
-        sector_count = start_sector + table_sectors
+        sector_count = end_sector
     if sector_count == 0:
         raise DmgError("the UDIF image is damaged (it holds no sectors)")
     if sector_count > MAX_SECTORS:
         raise DmgError(f"the disk image is too big to read ({sector_count} sectors)")
     out = bytearray(sector_count * SECTOR)
-    for run in runs:
-        rtype = run["type"]
-        if rtype == TERMINATOR:
-            break
-        expanded = run["count"] * SECTOR
-        dest = (start_sector + run["start"]) * SECTOR
-        if dest + expanded > len(out):
-            raise DmgError("the UDIF image is damaged (a chunk runs past its disk)")
-        if rtype in (ZERO_FILL, IGNORED) or run["count"] == 0:
-            continue
-        if rtype == COMMENT:
-            continue
-        at2 = run["offset"]
-        if at2 + run["size"] > len(data):
-            raise DmgError("the UDIF image is damaged (a chunk runs past its end)")
-        if rtype == UNCOMPRESSED:
-            if run["size"] == 0:
-                continue                                # a sparse hole
-            if run["size"] < expanded:
-                raise DmgError("the UDIF image is damaged (an uncompressed chunk is too small)")
-            out[dest:dest + expanded] = data[at2:at2 + expanded]
-        elif rtype == CHUNK_ADC:
-            out[dest:dest + expanded] = _adc(data[at2:at2 + run["size"]], expanded)
-        elif rtype == CHUNK_ZLIB:
-            try:
-                dec = zlib.decompress(bytes(data[at2:at2 + run["size"]]))
-            except zlib.error as e:
-                raise DmgError(f"the UDIF image is damaged (a zlib chunk won't decompress: {e})") from None
-            if len(dec) != expanded:
-                raise DmgError(f"the UDIF image is damaged (a zlib chunk expanded to {len(dec)} of {expanded} bytes)")
-            out[dest:dest + expanded] = dec
-        elif rtype in UNSUPPORTED_CHUNKS:
-            raise DmgError(f"the UDIF encoding is unsupported ({UNSUPPORTED_CHUNKS[rtype]})")
-        else:
-            raise DmgError(f"the UDIF encoding is unsupported (chunk type 0x{rtype:08x})")
+    for entry in tables:
+        payload = entry["Data"]
+        start_sector, _, runs = _mish(bytes(payload), "blkx")
+        for run in runs:
+            rtype = run["type"]
+            if rtype == TERMINATOR:
+                break
+            expanded = run["count"] * SECTOR
+            dest = (start_sector + run["start"]) * SECTOR
+            if dest + expanded > len(out):
+                raise DmgError("the UDIF image is damaged (a chunk runs past its disk)")
+            if rtype in (ZERO_FILL, IGNORED) or run["count"] == 0:
+                continue
+            if rtype == COMMENT:
+                continue
+            at2 = run["offset"]
+            if at2 + run["size"] > len(data):
+                raise DmgError("the UDIF image is damaged (a chunk runs past its end)")
+            if rtype == UNCOMPRESSED:
+                if run["size"] == 0:
+                    continue                            # a sparse hole
+                if run["size"] < expanded:
+                    raise DmgError("the UDIF image is damaged (an uncompressed chunk is too small)")
+                out[dest:dest + expanded] = data[at2:at2 + expanded]
+            elif rtype == CHUNK_ADC:
+                out[dest:dest + expanded] = _adc(data[at2:at2 + run["size"]], expanded)
+            elif rtype == CHUNK_ZLIB:
+                try:
+                    dec = zlib.decompress(bytes(data[at2:at2 + run["size"]]))
+                except zlib.error as e:
+                    raise DmgError(f"the UDIF image is damaged (a zlib chunk won't decompress: {e})") from None
+                if len(dec) != expanded:
+                    raise DmgError(f"the UDIF image is damaged (a zlib chunk expanded to {len(dec)} of {expanded} bytes)")
+                out[dest:dest + expanded] = dec
+            elif rtype in UNSUPPORTED_CHUNKS:
+                raise DmgError(f"the UDIF encoding is unsupported ({UNSUPPORTED_CHUNKS[rtype]})")
+            else:
+                raise DmgError(f"the UDIF encoding is unsupported (chunk type 0x{rtype:08x})")
     return bytes(out)
 
 

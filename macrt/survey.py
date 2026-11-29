@@ -486,8 +486,8 @@ class Run:
     # -- running ---------------------------------------------------------
     def go(self) -> dict:
         args = self.args
-        targets, disks, error = open_targets(SimpleNamespace(file=args.file, app=args.app,
-                                                             list=False, view=False))
+        targets, disks, _filers, error = open_targets(SimpleNamespace(file=args.file, app=args.app,
+                                                                      list=False, view=False))
         if error:
             return self.finish("can't open", error)
         if not targets:

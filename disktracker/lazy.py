@@ -183,12 +183,14 @@ def _get_archive_loader(fmt: str):
     """
     if fmt in _archive_loaders_registry:
         return _archive_loaders_registry[fmt]
+    # Callers invoke the result as loader(path, offset). Return the
+    # static method, not the class itself.
     return {
-        'hfs': HFSArchiveLoader,
-        'iso9660': ISO9660ArchiveLoader,
-        'dtc': DTCArchiveLoader,
-        'machfs': MachFSArchiveLoader,
-        'mfs': MFSArchiveLoader,
+        'hfs': HFSArchiveLoader.load,
+        'iso9660': ISO9660ArchiveLoader.load,
+        'dtc': DTCArchiveLoader.load,
+        'machfs': MachFSArchiveLoader.load,
+        'mfs': MFSArchiveLoader.load,
     }[fmt]
 
 class LazyDtcCatalog:
@@ -204,15 +206,17 @@ class LazyDtcCatalog:
         # Build offset index for items
         self._build_offset_index(data)
         
-        # Estimate if we should use lazy loading
-        self._should_use_lazy = self._estimate_size() > LAZY_THRESHOLD
+        # Estimate if we should use lazy loading, and keep the count used
+        # by __len__/load_all (it used to stay at zero forever).
+        self._size = self._estimate_size()
+        self._should_use_lazy = self._size > LAZY_THRESHOLD
     
     def _build_offset_index(self, data: bytes):
         """Build index of item offsets in the catalog."""
         off = HEADER_SIZE
         while off < len(data) - 0x20:
             count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
-            if count > 500_000:
+            if count > 1_000_000:
                 break
             nlen = data[off + 0x52]
             if off + 0x52 + 1 + nlen > len(data):

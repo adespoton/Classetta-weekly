@@ -28,6 +28,9 @@ form it can read, how to run it, and what to do when it stops.
 ```sh
 python -m pip install -e .              # PyQt6, unicorn, rsrcfork, machfs
 python -m macrt tests/apps/Hello.bin
+python -m macrt App.bin --inject doc.txt:Note.txt --dump-volume out.dsk
+                                         # copy a host file onto the startup disk,
+                                         # write that disk out when the app quits
 ```
 
 Hello is one of the small test applications in `tests/apps`, written in 68k
@@ -474,6 +477,8 @@ python -m macrt FILE... [--app NAME]... [options]
 | `--view` | Shows the application's menus, windows and dialogs from its resources, without running its code. Useful when the code won't run. |
 | `--trace-traps` | Logs every Toolbox and OS trap the application calls. |
 | `--system FILE` | Uses a real System file, or a disk image holding one, in place of macrt's own small one. See below. |
+| `--inject FILE[:NAME]` | Copies a host file onto the boot volume, "Macintosh HD", before launching anything; the name after `:` is the Mac name. Repeat it to add several. This is the in-memory startup disk, so files injected here are visible to the application as ordinary files. |
+| `--dump-volume IMAGE.dsk` | Writes the boot volume to a raw HFS disk image when the application quits. Everything the application created or changed on "Macintosh HD" is included, so a disk image can be inspected with `disktracker`, mounted by macrt (`python -m macrt IMAGE.dsk --filer`) or opened in an emulator. |
 | `--host desktop` | Each Mac window is a window on your desktop, with one menu bar for the front application. This is the default. |
 | `--host screen` | Everything is drawn inside one window that is the Mac's screen. |
 | `--menubar global` | One menu bar, the front application's. This is the default. |
