@@ -30,6 +30,17 @@ WINDOW_LAYOUT_V2 = 0x166
 WINDOW_RECT_V2 = 0x1E4
 WINDOW_RECT_V2_BYTES = struct.pack(">4H", 47, 2, 668, 579)
 
+# DiskTracker 2.0/2.4.7 share the volume header, but 2.0 refuses a catalog
+# whose volume header is all zero. These canonical values come from a real
+# 2.4.7 catalog and are safe defaults for generated catalogs.
+VOLUME_HEADER_DEFAULTS = bytes.fromhex(
+    "00010002"  # version and volume count
+    "efec0002"  # volume signature/checksum
+    "efeaffff"  # modification stamp
+    "ffff0000"
+)
+VOLUME_HEADER_DEFAULTS_OFF = 0x270
+
 
 class DirtyPages:
     """Track which 4 KiB pages a patch touches."""
@@ -185,8 +196,31 @@ def _item_record(it: Item) -> bytes:
     return bytes(item_b)
 
 
+def _item_record_legacy(it: Item) -> bytes:
+    """Build a DiskTracker 2.0 item record: 40-byte front + Pascal name."""
+    if it.size < 0 or it.size > 0xFFFFFFFF:
+        it.size = min(max(int(it.size), 0), 0xFFFFFFFF)
+    is_folder = it.kind == 'folder'
+    typ = it.type or (b'\x00\x00\xff\xff' if is_folder else b'TEXT')
+    cre = it.creator or b'MACS'
+    nb = it.name.encode('mac_roman', 'replace')[:255]
+    rec = bytearray(40)
+    struct.pack_into('>H', rec, 0, 0x8000 if is_folder else 0)
+    rec[2:6] = typ
+    rec[6:10] = cre
+    struct.pack_into('>I', rec, 14, it.size)
+    struct.pack_into('>I', rec, 18, it.parent)
+    struct.pack_into('>I', rec, 22, it.created)
+    struct.pack_into('>I', rec, 26, it.modified)
+    struct.pack_into('>H', rec, 30, it.depth)
+    struct.pack_into('>I', rec, 32, it.items)
+    struct.pack_into('>I', rec, 36, it.descendants)
+    return bytes(rec) + bytes([len(nb)]) + nb
+
+
 def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
-              stats: dict = None, patch_counts: bool = False) -> bytes:
+              stats: dict = None, patch_counts: bool = False,
+              legacy_v2: bool = False) -> bytes:
     """Generate a valid DiskTracker 2 .dtc byte string from items.
 
     Each disk record owns the non-disk items that follow it in the
@@ -210,7 +244,9 @@ def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
                 if getattr(i, "deleted", False):
                     patches.append((i.offset, i.end, b""))
                     continue
-                repl = i.raw if i.raw else _item_record(i)
+                repl = i.raw if i.raw else (
+                    _item_record_legacy(i) if legacy_v2 else _item_record(i)
+                )
                 patches.append((i.offset, i.end, repl))
         if patches and len(patches) == len(items):
             view = memoryview(original)
@@ -261,6 +297,9 @@ def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
     # Window layout and front-window Rect; see the constants above.
     header[WINDOW_LAYOUT_V2:WINDOW_LAYOUT_V2 + len(WINDOW_LAYOUT)] = WINDOW_LAYOUT
     header[WINDOW_RECT_V2:WINDOW_RECT_V2 + 8] = WINDOW_RECT_V2_BYTES
+    header[VOLUME_HEADER_DEFAULTS_OFF:VOLUME_HEADER_DEFAULTS_OFF + 16] = (
+        VOLUME_HEADER_DEFAULTS
+    )
 
     # Group items: a disk record and the items that follow it
     groups: list[tuple[Item, list[Item]]] = []

@@ -243,6 +243,13 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   header seed has no effect. A from-scratch 2.0 catalog is therefore not
   practical; template patching of a real 2.0 catalog is the only reliable
   way to produce one.
+- **Resolved for the actual goal**: we do not need to write 2.0-style
+  catalogs. A generated 2.4.x catalog opens in 2.0 once the 16 volume-header
+  bytes at `0x270` are populated (`write_dtc` now emits canonical values).
+  Conversely, 2.0 catalogs are parsed by `_parse_dtc_v2_legacy` (40-byte
+  item fronts), and `write_dtc(..., legacy_v2=True)` preserves them and
+  rebuilds edited records in the same layout. A parsed 2.0 catalog
+  round-trips byte-for-byte, and an edited one still opens in 2.0.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be

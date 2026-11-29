@@ -81,8 +81,74 @@ def parse_dtc(data: bytes) -> List[Item]:
     if data[:8] == b'disktrak':
         if len(data) >= 0x10 and struct.unpack('>I', data[12:16])[0] == 1:
             return parse_dtc_v1(data)
-        return _parse_dtc_v2(data)
+        items = _parse_dtc_v2(data)
+        if items:
+            return items
+        # DiskTracker 2.0 writes version-2 catalogs whose records use the
+        # older 40-byte front + Pascal name layout.
+        return _parse_dtc_v2_legacy(data)
     return parse_dtc_v1(data)
+
+
+def _parse_dtc_v2_legacy(data: bytes) -> List[Item]:
+    """Parse the record layout written by DiskTracker 2.0.
+
+    The header and volume header are shared with 2.4.7, but each item is
+    a 40-byte front followed by a Pascal name and has no trailing byte.
+    """
+    out: List[Item] = []
+    known = (b'TEXT', b'APPL', b'PARM', b'LPAG', b'LTMP', b'ttro',
+             b'\x00\x00\xff\xff', b'icon')
+    candidates = []
+    for pos in range(HEADER_SIZE + 0x7C, len(data) - 41):
+        if data[pos + 2:pos + 6] not in known:
+            continue
+        nl = data[pos + 40]
+        if not (1 <= nl <= 80 and pos + 41 + nl <= len(data)):
+            continue
+        name = data[pos + 41:pos + 41 + nl]
+        if not all(b >= 0x20 or b == 0x0D for b in name):
+            continue
+        candidates.append((pos, pos + 41 + nl))
+    # Keep non-overlapping records in file order.
+    starts = []
+    last = HEADER_SIZE + 0x7C
+    for pos, end in candidates:
+        if pos >= last:
+            starts.append((pos, end))
+            last = end
+
+    off = HEADER_SIZE
+    while off + 0x7C <= len(data):
+        count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
+        nlen = data[off + 0x18]
+        if not (1 <= nlen <= 0x30 and all(b >= 0x20 for b in data[off + 0x19:off + 0x19 + nlen])):
+            break
+        name = _decode_mac_roman(data[off + 0x19:off + 0x19 + nlen])
+        disk_end = off + 0x7C
+        out.append(Item(kind='disk', name=name, offset=off, items=count,
+                        front=data[off:off + 0x40], suffix=data[off + 0x40:disk_end],
+                        raw=data[off:disk_end], end=disk_end))
+        for pos, end in starts:
+            if pos < disk_end or pos >= len(data) or data[off + 0x14:off + 0x18] == b'\x00' * 4:
+                continue
+            raw = data[pos:end]
+            flags = struct.unpack_from('>H', raw, 0)[0]
+            out.append(Item(
+                kind='folder' if flags & 0x8000 else 'file',
+                name=_decode_mac_roman(raw[41:]), offset=pos, end=end,
+                type=raw[2:6], creator=raw[6:10],
+                size=struct.unpack_from('>I', raw, 14)[0],
+                parent=struct.unpack_from('>I', raw, 18)[0],
+                created=struct.unpack_from('>I', raw, 22)[0],
+                modified=struct.unpack_from('>I', raw, 26)[0],
+                depth=struct.unpack_from('>H', raw, 30)[0],
+                items=struct.unpack_from('>I', raw, 32)[0],
+                descendants=struct.unpack_from('>I', raw, 36)[0],
+                front=raw[:40], raw=raw,
+            ))
+        break
+    return out
 
 
 def _v1_volume_ok(data: bytes, off: int) -> bool:
