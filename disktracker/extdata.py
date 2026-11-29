@@ -1,23 +1,23 @@
 """DiskTracker 2 extended-data block codec.
 
 DiskTracker keeps item notes, comments, versions, volume aliases and
-user volume names outside the catalog's item records, in a fork of the
-catalog file.  The layout below is taken from the DiskTracker 2.4.7
-i386 binary: *_ByteSwapExtDataForWrite*, *_CopyExtDataToBuffer* and
-*_PutExtDataInScanBuffer* all agree on it.
+user volume names outside the catalog's item records.  The layout was
+confirmed from a controlled 68k DiskTracker 2.0 sample (a note, comment
+and label set on one item) and from the DiskTracker 2.4.7 i386 binary:
+the block is written into the catalog's DATA FORK, not its resource
+fork.
 
 Block layout (big-endian)::
 
     u16 total_bytes   # length of the whole block, including this header
     u16 count         # number of entries
     repeat count:
-        u16 id
-        u16 length
+        u16 length    # payload length
+        u16 id        # 0 version, 1 comment, 2 item note, ... (see IDs)
         bytes length  # payload
 
 Offsets stored on in-memory item records (at item struct +0x50) point
-at an entry inside this block.  The catalog data fork does not carry
-these blocks, so callers must obtain them from the resource fork.
+at an entry inside this block.
 """
 
 import os
@@ -63,7 +63,7 @@ def decode(block: bytes) -> Dict[int, bytes]:
     for _ in range(count):
         if pos + ENTRY_HEADER_SIZE > len(block):
             break
-        ident, length = struct.unpack_from(">HH", block, pos)
+        length, ident = struct.unpack_from(">HH", block, pos)
         pos += ENTRY_HEADER_SIZE
         payload = block[pos:pos + length]
         if len(payload) < length:
@@ -88,7 +88,7 @@ def entries(block: bytes) -> Iterable[Tuple[int, int, bytes]]:
     for _ in range(count):
         if pos + ENTRY_HEADER_SIZE > len(block):
             return
-        ident, length = struct.unpack_from(">HH", block, pos)
+        length, ident = struct.unpack_from(">HH", block, pos)
         start = pos
         pos += ENTRY_HEADER_SIZE
         payload = block[pos:pos + length]
@@ -109,7 +109,7 @@ def encode(values: Dict[int, bytes]) -> bytes:
         payload = bytes(values[ident])
         if len(payload) > 0xFFFF:
             raise ValueError(f"ext data id {ident} is longer than 65535 bytes")
-        body += struct.pack(">HH", ident, len(payload))
+        body += struct.pack(">HH", len(payload), ident)
         body += payload
     total = HEADER_SIZE + len(body)
     if total > 0xFFFF:
@@ -144,6 +144,38 @@ def has_resource_fork(path) -> bool:
         return "com.apple.ResourceFork" in listxattr(path)
     except (OSError, ValueError):
         return False
+
+
+def find_blocks(data: bytes) -> Iterable[tuple[int, Dict[int, bytes]]]:
+    """Find well-formed ext-data blocks anywhere in a catalog data fork.
+
+    Yields ``(start, decoded)``. A candidate must declare a total that
+    fits and entries that consume exactly that total, which keeps the
+    scan from matching ordinary item records.
+    """
+    for start in range(0, max(0, len(data) - HEADER_SIZE)):
+        total, count = struct.unpack_from(">HH", data, start)
+        if total < HEADER_SIZE or total > len(data) - start:
+            continue
+        if not (0 < count <= (total - HEADER_SIZE) // ENTRY_HEADER_SIZE):
+            continue
+        pos = start + HEADER_SIZE
+        limit = start + total
+        values: Dict[int, bytes] = {}
+        ok = True
+        for _ in range(count):
+            if pos + ENTRY_HEADER_SIZE > limit:
+                ok = False
+                break
+            length, ident = struct.unpack_from(">HH", data, pos)
+            pos += ENTRY_HEADER_SIZE
+            if pos + length > limit:
+                ok = False
+                break
+            values.setdefault(ident, data[pos:pos + length])
+            pos += length
+        if ok and pos == limit and values:
+            yield start, values
 
 
 def version_string(payload: bytes) -> str:

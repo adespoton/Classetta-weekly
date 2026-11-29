@@ -140,6 +140,18 @@ now parses to 807,062 records with `"Fourecks"` as the first disk
 (declared count 807,128); the remaining 66 are export/encoding noise, in
 line with the other samples' residual deltas.
 
+**Ext-data located (2026-11-28).** A controlled sample from 68k
+DiskTracker 2.0 settled it: with a note `ZZQX7PLATTERDEXNOTE42` and a
+comment `ZZQX7PLATTERDEXCOMMENT42` set on one item, both strings appear
+in the catalog's **data fork** at offset 0x3a4, in a block
+`[u16 total=57][u16 count=2]` followed by entries
+`[u16 length][u16 id][payload]`. The resource fork is empty. So the
+earlier "resource fork only" claim is definitively wrong. `extdata.py`
+now decodes this layout and `find_blocks()` locates blocks in a data
+fork; `disktracker/tests/test_extdata.py` covers both the codec and a
+real catalog from the experiment. The Finder label ("Essential") is
+not in the block — it comes from the item's Finder flag bits.
+
 Decompilation used Ghidra 12.1.4 headless with the i386 slice at
 `/tmp/DiskTracker.i386`; pseudocode is in `/tmp/opencode/dt247-decomp/`.
 REA was configured to use the same local Ghidra via `GHIDRA_INSTALL_DIR`

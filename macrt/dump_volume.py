@@ -81,7 +81,7 @@ def inject_files(vol: Volume, specs) -> list[str]:
             raise FileNotFoundError(p)
         ftype, creator = b"TEXT", b"ttxt"
         if p.suffix.lower() in (".dtc", ".dt1", ".dtx"):
-            ftype, creator = b"CTLG", b"dTrK"   # DiskTracker catalog
+            ftype, creator = b"CTL2", b"dTrK"   # DiskTracker 2 catalog
         mf = MacFile(
             name,
             data=p.read_bytes(),

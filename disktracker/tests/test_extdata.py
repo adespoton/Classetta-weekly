@@ -3,6 +3,7 @@
 import pytest
 
 from disktracker.extdata import (
+    find_blocks,
     ID_COMMENT,
     ID_ITEM_NOTE,
     ID_VERSION,
@@ -22,6 +23,7 @@ def test_round_trip_and_offsets():
         ID_ITEM_NOTE: b"a note",
     })
     assert block[:4] == b"\x00\x1f\x00\x03"  # 31 bytes, 3 entries
+    assert block[4:8] == b"\x00\x04\x00\x00"  # length 4, id 0
     assert decode(block) == {
         ID_VERSION: b"\x35\x00\x00\x00",
         ID_COMMENT: b"hello",
@@ -40,7 +42,7 @@ def test_round_trip_and_offsets():
 def test_first_duplicate_wins():
     block = encode({ID_COMMENT: b"first"})
     twice = bytearray(block)
-    twice += b"\x00\x01\x00\x06second"
+    twice += b"\x00\x06\x00\x01second"
     struct_pack = __import__("struct").pack_into
     struct_pack(">H", twice, 2, 2)
     struct_pack(">H", twice, 0, len(twice))
@@ -50,7 +52,18 @@ def test_first_duplicate_wins():
 def test_truncated_block_is_tolerated():
     assert decode(b"") == {}
     assert decode(b"\x00\x04\x00\x01") == {}
-    assert decode(b"\x00\x0c\x00\x01\x00\x01\x00\x04x") == {}
+    assert decode(b"\x00\x0c\x00\x01\x00\x04\x00\x01x") == {}
+
+
+def test_find_blocks_in_real_catalog(tmp_path):
+    path = tmp_path / "with-note.dtc"
+    path.write_bytes(
+        b"disktrak" + b"\x00" * 900
+        + b"\x00\x0c\x00\x01\x00\x04\x00\x02note"
+    )
+    found = list(find_blocks(path.read_bytes()))
+    assert found and found[0][0] == 908
+    assert found[0][1] == {ID_ITEM_NOTE: b"note"}
 
 
 def test_version_string():
