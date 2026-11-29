@@ -160,6 +160,32 @@ them. Real catalogs: MacTech 126 versions, ARPLE 51 versions + 111
 aliases, ASR 4 versions + 27 aliases, 1989 Catalog 2 aliases. The
 controlled marker catalog confirms note id 2 and comment id 1.
 
+Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
+
+- DiskTracker 1.x document type is `CTLG` / `dTrK` (FREF 130 in
+  `DiskTracker 1.0.3.sit`). DiskTracker 2.x adds `CTL2` / `dTrK` (FREF
+  142). A catalog filed as `CTL1` is invisible to 1.0.3's Open dialog.
+- Both generations check version markers in the header before reading
+  volumes. 1.x: `"1.00"` at 0x1A6 and `"mark"` at 0x246. 2.4.7: `"1.00"`
+  at 0x1C8 and `"mark"` at 0x268 (the decompiler's `[0x72]`/`[0x9a]`
+  index 32-bit words). `write_dtc_v1` / `write_dtc` now emit them.
+- The header also stores UI state: a 32-byte window/column layout block
+  at 0x13E in dt1 and 0x166 in dt2, plus a front-window QuickDraw Rect
+  at 0x1E4 in 2.4.7 (`_ReadInFile` restores it when "remember window
+  positions" is on). These are written from canonical real-catalog
+  values now. Zeroed fields make 1.0.3 open a catalog with no list view.
+- 1.0.3 opens Platterdex-generated `.dt1` catalogs (type `CTLG`) without
+  an error. Its Open dialog only lists `CTLG` documents.
+- DiskTracker 2.0 is **not** the 2.4.7 format: a catalog it saves itself
+  (`legacy-made.dtc`, 6768 bytes) uses the older short disk record and
+  dt1-style item records. It rejects 2.4.7-format output with -40 and
+  cannot be used to validate `write_dtc`; 2.4.7 itself is PPC-only and
+  cannot run under macrt. Producing a separate legacy-2.0 writer is an
+  open gap.
+- A real 2.4.7 catalog carries a ~12 KB trailer after the last item
+  (print tickets and volume metadata). Our writer omits it; the impact
+  on 2.4.7 has not been tested in emulation.
+
 finder.py: `label_name(flags)` maps the three Finder label bits ($80,
 $100, $200) through GetLabel's reverse numbering to the System 7 default
 names (1 Project 2 ... 7 Essential). `label` is now a searchable,

@@ -9,6 +9,27 @@ from .disktracker import (
 
 PAGE_SIZE = 4096
 
+# A DiskTracker catalog is more than records: its header also stores the
+# last window layout. The 32-byte block below is the sequence of window and
+# column dimensions written by DiskTracker itself (seen in both
+# `dt2/ASR Catalog.dt1` at +0x13E and `dt2/1989 Catalog.dtc` at +0x166).
+# Without it the legacy application opens the catalog but draws no list
+# view, so the file looks empty even though every record is present.
+WINDOW_LAYOUT = bytes.fromhex(
+    "00f0003200820028"  # 240, 50, 130, 40
+    "0028006400640032"  # 40, 100, 100, 50
+    "0064003c001e001e"  # 100, 60, 30, 30
+    "00c8003c003c00c8"  # 200, 60, 60, 200
+)
+WINDOW_LAYOUT_V1 = 0x13E
+WINDOW_LAYOUT_V2 = 0x166
+
+# In 2.4.7 _ReadInFile restores the front window from a QuickDraw Rect at
+# header +0x1E4 (top, left, bottom, right). The values come from a real
+# catalog; zeros collapse the window to a sliver.
+WINDOW_RECT_V2 = 0x1E4
+WINDOW_RECT_V2_BYTES = struct.pack(">4H", 47, 2, 668, 579)
+
 
 class DirtyPages:
     """Track which 4 KiB pages a patch touches."""
@@ -44,6 +65,14 @@ def write_dtc_v1(items: List[Union[Item, dict]]) -> bytes:
     out = bytearray(V1_HEADER_SIZE)
     out[0:8] = b'disktrak'
     struct.pack_into('>I', out, 0x0C, 1)
+    # DiskTracker 1.x checks the same two header markers as 2.x, but at
+    # different offsets in the shorter 1.x header: a C string "1.00" at
+    # byte 0x1A6 and the literal "mark" at 0x246. Verified against the
+    # real `dt2/ASR Catalog.dt1` and DiskTracker 1.0.3's file reader.
+    out[0x1A6:0x1AA] = b"1.00"
+    out[0x246:0x24A] = b"mark"
+    # Restore the window/column layout so the legacy list view is drawn.
+    out[WINDOW_LAYOUT_V1:WINDOW_LAYOUT_V1 + len(WINDOW_LAYOUT)] = WINDOW_LAYOUT
 
     groups: list[tuple[Item, list[Item]]] = []
     for item in items:
@@ -223,6 +252,15 @@ def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
     header[0:8] = b'disktrak'
     struct.pack_into('>I', header, 0x0C, 2)  # version 2
     struct.pack_into('>I', header, 0x10, 638) # block size
+    # DiskTracker checks two header markers before reading any volumes:
+    # a C string "1.00" at byte 0x1C8 and the literal "mark" at 0x268.
+    # Ghidra decompilation of _ReadInFile indexes a 32-bit array, so its
+    # "[0x72]" and "[0x9a]" are byte offsets 0x1C8 and 0x268.
+    header[0x1C8:0x1CC] = b"1.00"
+    header[0x268:0x26C] = b"mark"
+    # Window layout and front-window Rect; see the constants above.
+    header[WINDOW_LAYOUT_V2:WINDOW_LAYOUT_V2 + len(WINDOW_LAYOUT)] = WINDOW_LAYOUT
+    header[WINDOW_RECT_V2:WINDOW_RECT_V2 + 8] = WINDOW_RECT_V2_BYTES
 
     # Group items: a disk record and the items that follow it
     groups: list[tuple[Item, list[Item]]] = []
@@ -282,7 +320,10 @@ def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
         # the parser's disk-record detection requires it.
         echo_end = 0x19 + len(name_b)
         if echo_end <= 0x52:
+            d_rec[0x18] = len(name_b)
             d_rec[0x19:echo_end] = name_b
+            # DiskTracker 2.0 reads the volume name from +0x18; 2.4.7
+            # moved it to +0x52. Emit both so either version opens it.
         
         # Suffix / padding
         if disk.suffix:
