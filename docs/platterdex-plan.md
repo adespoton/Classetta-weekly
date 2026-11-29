@@ -228,6 +228,12 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   `0x54` (the in-memory item size) per item, and at PC `0x9405A`/`0x94060`
   stores either that advanced pointer or a counter plus one into the
   item's serial field. Exact counter source still being resolved.
+  Runtime patch probing of the 2.0 item record's 4-byte fields (`0x10D5`
+  onward) showed no raw field holds the serial directly: sentinels in
+  type/size/modified are only copied at PC `0x94206`. The serial is
+  computed: one branch uses a pointer advanced by `0x54` per item, the
+  other uses `-$30(a6)`, which is offset `+0x24` inside the 0x54-byte
+  in-memory item struct at `-$54(a6)`.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
