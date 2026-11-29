@@ -336,6 +336,8 @@ def parse_args(argv=None):
                          "launching; repeat it to add several")
     ap.add_argument("--dump-volume", metavar="IMAGE.dsk",
                     help="write the boot volume to a raw HFS disk image when the app exits")
+    ap.add_argument("--dump-all-volumes", metavar="DIR",
+                    help="write every mounted volume to a raw HFS image in DIR when the app exits")
     args = ap.parse_args(argv)
     if args.memory is not None and args.memory <= 0:
         ap.error("--memory is a size in K, more than 0")
@@ -543,18 +545,27 @@ def main(argv=None) -> int:
     heartbeat.timeout.connect(lambda: None)
     heartbeat.start()
     status = app.exec()
-    return finish(display, status, dump_volume=args.dump_volume)
+    return finish(display, status, dump_volume=args.dump_volume,
+                  dump_all=args.dump_all_volumes)
 
 
-def finish(display: Display, status: int, dump_volume=None) -> int:
+def finish(display: Display, status: int, dump_volume=None,
+           dump_all=None) -> int:
     """After the Qt event loop ends: finish the shutdown, wait for the
     applications' threads, and, when Special > Restart asked for it,
     run the original command again with the same parameters."""
-    if dump_volume:
-        from .dump_volume import write_volume
+    from .dump_volume import write_volume
 
+    if dump_volume:
         image = write_volume(display.system.files.boot, dump_volume)
         print(f"Dumped Macintosh HD to {image}")
+    if dump_all:
+        target = Path(dump_all)
+        target.mkdir(parents=True, exist_ok=True)
+        for volume in display.system.files.volumes:
+            image = target / f"{volume.name.replace('/', '_')}.dsk"
+            write_volume(volume, image)
+            print(f"Dumped volume {volume.name} to {image}")
     display.shutdown(quit_app=False)
     display.join()
     if display.restarting:
