@@ -221,6 +221,13 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   its HFS catalog node IDs. A generated catalog must therefore carry a
   stable id per item (currently `ItemExtras` stores only the byte-offset
   parent) before a self-consistent 2.0 tree can be written.
+  Static decode is now possible: runtime PCs from a memory-write hook map
+  to CODE 1 offsets exactly (PC `0x94474` = CODE 1 offset `0x7094`,
+  load base `0x8D3E0`). Decompiling CODE 1 at that base shows the serial
+  routine at PC `0x93F00`: it reads item `+4`, advances a pointer by
+  `0x54` (the in-memory item size) per item, and at PC `0x9405A`/`0x94060`
+  stores either that advanced pointer or a counter plus one into the
+  item's serial field. Exact counter source still being resolved.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
