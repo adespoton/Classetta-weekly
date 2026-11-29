@@ -214,6 +214,13 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   is validated across the whole tree, not just the records named by the
   disk's count. A generated two-file catalog passes only when it keeps
   the original volume tree and swaps file fields in place.
+  Dynamic probe: patching the volume-header field at `0x2E6` from `220`
+  to `1000`, opening the catalog in 2.0 and saving it again restored
+  `0xDC` and left every parent id unchanged. The ids are not seeded from
+  the catalog; 2.0 rebuilds them from the scanned volume, most likely
+  its HFS catalog node IDs. A generated catalog must therefore carry a
+  stable id per item (currently `ItemExtras` stores only the byte-offset
+  parent) before a self-consistent 2.0 tree can be written.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
