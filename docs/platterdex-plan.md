@@ -207,6 +207,13 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   (`legacy-made.dtc`): the volume header field at `0x2E7` is the volume
   id and must match each item's `parent` field; item `depth` must be 2
   for children of that volume (1 or 3 makes the volume "corrupt"); the
+  catalog needs its ext-data ID-map block at the fixed offset `0x126B`
+  (moving it, even by six bytes, restores the `-40` open error); all
+  31 item records of a real 2.0 volume tree must be present — zeroing
+  any of them makes 2.0 call the volume corrupt, so parent/child closure
+  is validated across the whole tree, not just the records named by the
+  disk's count. A generated two-file catalog passes only when it keeps
+  the original volume tree and swaps file fields in place.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
