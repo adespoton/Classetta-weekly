@@ -90,6 +90,15 @@ def parse_dtc(data: bytes) -> List[Item]:
     return parse_dtc_v1(data)
 
 
+def is_legacy_v2(data: bytes) -> bool:
+    """True for a version-2 catalog using DiskTracker 2.0's item layout."""
+    if data[:8] != b'disktrak' or len(data) < 0x10:
+        return False
+    if struct.unpack('>I', data[12:16])[0] != 2:
+        return False
+    return bool(_parse_dtc_v2_legacy(data))
+
+
 def _parse_dtc_v2_legacy(data: bytes) -> List[Item]:
     """Parse the record layout written by DiskTracker 2.0.
 

@@ -48,6 +48,7 @@ See disktracker/README.md for the full tour.
 from .disktracker import parse_dtc, Disk, Item, parse_dtc_v1
 from . import extdata
 from .writer import write_dtc, write_dtc_v1, catalog_version
+from .disktracker import is_legacy_v2
 from .index import build_dtc, index_image, index_images
 from .lazy import (
     parse_dtc_lazy,
@@ -64,7 +65,7 @@ from .lazy import (
 
 __all__ = [
     "parse_dtc", "parse_dtc_v1", "write_dtc", "write_dtc_v1",
-    "catalog_version",
+    "catalog_version", "is_legacy_v2",
     "Disk", "Item", "extdata",
     "build_dtc", "index_image", "index_images",
     "parse_dtc_lazy", "LazyDtcCatalog", "ArchiveLoader",

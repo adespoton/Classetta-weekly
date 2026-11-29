@@ -193,6 +193,13 @@ class CatalogDocument:
         self.items = items
         self.raw = raw
         self.format = catalog_version(raw) if raw else 2
+        # DiskTracker 2.0 writes version-2 catalogs with 40-byte item
+        # fronts. Keep that layout when saving an edited catalog.
+        self.legacy_v2 = (
+            self.format == 2 and bool(raw)
+            and (raw[0x36E:0x372] in (b'TEXT', b'APPL', b'\x00\x00\xff\xff')
+                 and 0 < raw[0x394] < 80)
+        )
         self.path = Path(path) if path is not None else None
         self._records = records
         self._virtual_parents: Dict[int, int] = {}
@@ -360,7 +367,8 @@ class CatalogDocument:
             data = write_dtc_v1(self.items)
         elif version == self.format:
             data = write_dtc(self.items, self.raw,
-                             patch_counts=self.structure_changed)
+                             patch_counts=self.structure_changed,
+                             legacy_v2=self.legacy_v2)
         else:
             data = write_dtc(self.items)
         if version == 2 and target.suffix.lower() == ".dtx":
