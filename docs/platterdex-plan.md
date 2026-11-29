@@ -199,6 +199,18 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
 - 2.0 rejects our 2.4.7 output with `-40` because our writer emits
   2.4.7-style records and a 2.4.7-style tail; it opens real 2.4.7 catalogs
   unchanged. 2.4.7 itself is PPC-only and cannot run under macrt.
+- Verified with all four real 2.4.7 catalogs in `dt2/`: 2.0 opens
+  `1989 Catalog`, `ASR Catalog`, `MacTech CD volumes 1-17` and `ARPLE`
+  without error. The format is compatible; the difference is in what
+  each version writes.
+- 2.0-specific constraints found by patching a catalog 2.0 saved itself
+  (`legacy-made.dtc`): the volume header field at `0x2E7` is the volume
+  id and must match each item's `parent` field; item `depth` must be 2
+  for children of that volume (1 or 3 makes the volume "corrupt"); the
+  disk echo name at `+0x18` and embedded volume-item name are
+  length-sensitive, so changing them without rebuilding the record
+  boundaries also corrupts the volume. Header `0x270–0x27F` must be
+  non-zero, otherwise 2.0 fails with `-40` before reading volumes.
 - A real 2.4.7 catalog carries a ~12 KB trailer after the last item
   (print tickets and volume metadata). Our writer omits it; the impact
   on 2.4.7 has not been tested in emulation.
