@@ -233,7 +233,16 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   type/size/modified are only copied at PC `0x94206`. The serial is
   computed: one branch uses a pointer advanced by `0x54` per item, the
   other uses `-$30(a6)`, which is offset `+0x24` inside the 0x54-byte
-  in-memory item struct at `-$54(a6)`.
+  in-memory item struct at `-$54(a6)`. Runtime struct dumps prove that
+  struct's first 41 bytes are a verbatim copy of the raw item record, so
+  `+0x24` is the raw record's `descendants` field — not the serial. The
+  serial values actually written (`388`, `892`, `1480`, …) come from the
+  other branch: a pointer advanced in `0x54`-byte steps, rooted at a
+  runtime heap address. That makes the ids runtime-derived and not
+  reproducible from catalog bytes alone, which explains why patching the
+  header seed has no effect. A from-scratch 2.0 catalog is therefore not
+  practical; template patching of a real 2.0 catalog is the only reliable
+  way to produce one.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
