@@ -562,8 +562,9 @@ def finish(display: Display, status: int, dump_volume=None,
     if dump_all:
         target = Path(dump_all)
         target.mkdir(parents=True, exist_ok=True)
-        for volume in display.system.files.volumes:
-            image = target / f"{volume.name.replace('/', '_')}.dsk"
+        for number, volume in enumerate(display.system.files.volumes):
+            name = volume.name.replace("/", "_")
+            image = target / f"{number:02d}-{name}.dsk"
             write_volume(volume, image)
             print(f"Dumped volume {volume.name} to {image}")
     display.shutdown(quit_app=False)
