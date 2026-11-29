@@ -107,6 +107,10 @@ class ItemExtras:
     content_size: int = 0   # size when hashed, for metadata diffing
     content_mtime: int = 0  # mtime when hashed, for metadata diffing
     finder_flags: int = 0   # display metadata, not a dt2 field
+    note: str = ""
+    comment: str = ""
+    version: str = ""
+    alias: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -121,6 +125,10 @@ class ItemExtras:
             "content_size": self.content_size,
             "content_mtime": self.content_mtime,
             "finder_flags": self.finder_flags,
+            "note": self.note,
+            "comment": self.comment,
+            "version": self.version,
+            "alias": self.alias,
         }
 
     @classmethod
@@ -137,6 +145,10 @@ class ItemExtras:
             content_size=int(data.get("content_size", 0) or 0),
             content_mtime=int(data.get("content_mtime", 0) or 0),
             finder_flags=int(data.get("finder_flags", 0) or 0),
+            note=data.get("note", ""),
+            comment=data.get("comment", ""),
+            version=data.get("version", ""),
+            alias=data.get("alias", ""),
         )
 
 

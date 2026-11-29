@@ -66,7 +66,7 @@ from .preferences_dialog import PreferencesDialog
 from .sheet_dialog import SheetDialog
 from .update_dialog import UpdateReportDialog
 
-UNAVAILABLE = ("Item note", "Finder comment", "Version", "Disk label", "Label template")
+UNAVAILABLE = ("Disk label", "Label template")
 BACKUP_LIMIT = 20  # on-disk snapshots kept for the Undo command
 
 
@@ -1120,6 +1120,14 @@ class MainWindow(QMainWindow):
         self.info_icon.setPixmap(icon.pixmap(32, 32) if isinstance(icon, QIcon)
                                  else QPixmap())
         if extras is not None:
+            if extras.version:
+                lines.append(f"Version: {extras.version}")
+            if extras.note:
+                lines.append(f"Item note: {extras.note}")
+            if extras.comment:
+                lines.append(f"Finder comment: {extras.comment}")
+            if extras.alias:
+                lines.append(f"Volume alias: {extras.alias}")
             for version in extras.versions:
                 lines.append(f"Version: {version}")
             if extras.association:

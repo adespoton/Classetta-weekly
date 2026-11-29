@@ -178,6 +178,19 @@ def find_blocks(data: bytes) -> Iterable[tuple[int, Dict[int, bytes]]]:
             yield start, values
 
 
+def item_ext_data(raw: bytes) -> Dict[int, bytes]:
+    """Ext-data entries embedded in one dt2 item record's raw bytes.
+
+    DiskTracker writes the block in the record tail, after the name. The
+    first byte of the block's total is the name's terminating NUL, so a
+    normal block scan over the record finds it.
+    """
+    for start, values in find_blocks(raw):
+        if any(0 <= ident <= 6 for ident in values):
+            return values
+    return {}
+
+
 def version_string(payload: bytes) -> str:
     """Format a classic Mac ``vers`` resource payload.
 

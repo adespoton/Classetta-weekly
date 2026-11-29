@@ -19,14 +19,14 @@ UNAVAILABLE = object()
 AVAILABLE_FIELDS = frozenset({
     "name", "size", "kind", "type", "creator", "created", "modified",
     "depth", "items", "descendants", "attribute", "parent name",
-    "ancestor name", "label",
+    "ancestor name", "label", "item note", "version", "finder comment",
 })
 
 # Manual criteria whose data lives in a resource fork or in undecoded
 # volume-header/flag bytes. Reported as unavailable, never as "no match".
 UNAVAILABLE_FIELDS = frozenset({
-    "item note", "version", "finder comment", "disk type",
-    "scanned date", "labeled date", "free space", "serial number",
+    "disk type", "scanned date", "labeled date", "free space",
+    "serial number",
 })
 
 
@@ -168,6 +168,15 @@ def _value(node: Node, field: str) -> object:
         return item.descendants
     if field == "label":
         return label_name(getattr(item, "finder_flags", 0))
+    if field in ("item note", "version", "finder comment"):
+        extra = getattr(node, "extras", None)
+        if extra is None:
+            return UNAVAILABLE
+        return {
+            "item note": extra.note,
+            "version": extra.version,
+            "finder comment": extra.comment,
+        }[field]
     if field == "attribute":
         kind = item.kind
         if kind == "disk":

@@ -152,6 +152,14 @@ fork; `disktracker/tests/test_extdata.py` covers both the codec and a
 real catalog from the experiment. The Finder label ("Essential") is
 not in the block — it comes from the item's Finder flag bits.
 
+Ext-data blocks are embedded in each dt2 item record's raw tail, not in
+a separate fork. `item_ext_data(raw)` finds them; `CatalogDocument`
+decodes note, comment, version and volume alias into `ItemExtras`, and
+the info pane and Find (`item note`, `version`, `finder comment`) expose
+them. Real catalogs: MacTech 126 versions, ARPLE 51 versions + 111
+aliases, ASR 4 versions + 27 aliases, 1989 Catalog 2 aliases. The
+controlled marker catalog confirms note id 2 and comment id 1.
+
 finder.py: `label_name(flags)` maps the three Finder label bits ($80,
 $100, $200) through GetLabel's reverse numbering to the System 7 default
 names (1 Project 2 ... 7 Essential). `label` is now a searchable,

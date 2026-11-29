@@ -89,9 +89,9 @@ def test_type_and_creator_never_match_folders(document):
 
 
 def test_unavailable_field_is_reported(document):
-    hits, missing = search(document, Criterion("item note", "contains", "x"))
+    hits, missing = search(document, Criterion("disk type", "contains", "x"))
     assert hits == []
-    assert missing == {"item note"}
+    assert missing == {"disk type"}
 
 
 def test_find_dialog(document):

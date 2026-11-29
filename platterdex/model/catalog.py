@@ -96,6 +96,7 @@ class Node:
     row: int = -1
     loaded: bool = True
     size_cache: int | None = None
+    extras: object | None = None
 
     @property
     def label(self) -> str:
@@ -133,7 +134,8 @@ def build_tree(items: List[Item]) -> List[Node]:
     for index, item in enumerate(items):
         if getattr(item, "deleted", False):
             continue
-        node = Node(item=item, index=index)
+        node = Node(item=item, index=index,
+                    extras=self.extras.get(index) if self.extras else None)
         nodes.append(node)
         if item.kind == "disk":
             node.row = len(roots)
@@ -224,12 +226,40 @@ class CatalogDocument:
                 if first is not None:
                     self.extras.setdefault(first, ItemExtras()).kind_override = (
                         "Indexed Folder")
+        self._load_item_extdata()
         for index, extra in self.extras.items():
             if extra.parent_offset in by_offset:
                 self._virtual_parents[index] = by_offset[extra.parent_offset]
         if self._virtual_parents:
             self.rebuild_tree()
         self._mmap = None
+
+    def _load_item_extdata(self) -> None:
+        """Decode ext-data blocks embedded in each record's raw bytes."""
+        from disktracker.extdata import (
+            ID_COMMENT, ID_ITEM_NOTE, ID_USER_VOLUME_NAME, ID_VERSION,
+            ID_VOLUME_ALIAS, item_ext_data, version_string,
+        )
+
+        for index, item in enumerate(self.items):
+            raw = getattr(item, "raw", b"")
+            if not raw:
+                continue
+            values = item_ext_data(raw)
+            if not values:
+                continue
+            extra = self.extras.setdefault(index, ItemExtras())
+            if ID_ITEM_NOTE in values:
+                extra.note = values[ID_ITEM_NOTE].decode(
+                    "mac_roman", "replace").rstrip("\x00")
+            if ID_COMMENT in values:
+                extra.comment = values[ID_COMMENT].decode(
+                    "mac_roman", "replace").rstrip("\x00")
+            if ID_VERSION in values:
+                extra.version = version_string(values[ID_VERSION])
+            if ID_VOLUME_ALIAS in values:
+                extra.alias = values[ID_VOLUME_ALIAS].decode(
+                    "mac_roman", "replace").rstrip("\x00")
 
     @classmethod
     def from_scan(cls, items: List[Item], volumes=None, extras=None,
@@ -374,8 +404,10 @@ class CatalogDocument:
         if self._records is not None:
             ref = self._records[index]
             return Node(ref, index, parent=parent,
-                        size_cache=self._sizes[index], loaded=False)
-        return Node(self.items[index], index, parent=parent)
+                        size_cache=self._sizes[index], loaded=False,
+                        extras=self.extras.get(index))
+        return Node(self.items[index], index, parent=parent,
+                    extras=self.extras.get(index))
 
     def load_children(self, node: Node) -> List[Node]:
         """Populate a lazy node's children once."""
