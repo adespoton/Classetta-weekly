@@ -1110,6 +1110,10 @@ class MainWindow(QMainWindow):
         flags = (getattr(item, "finder_flags", 0)
                  or (extras.finder_flags if extras else 0))
         lines.append(f"Finder flags: 0x{flags:04X}")
+        from ..finder import label_name
+
+        label = label_name(flags)
+        lines.append(f"Finder label: {label or '-'}")
         lines.extend(f"  {text}" for text in describe(flags))
 
         icon = self._model.data(current, Qt.ItemDataRole.DecorationRole)

@@ -152,6 +152,13 @@ fork; `disktracker/tests/test_extdata.py` covers both the codec and a
 real catalog from the experiment. The Finder label ("Essential") is
 not in the block — it comes from the item's Finder flag bits.
 
+finder.py: `label_name(flags)` maps the three Finder label bits ($80,
+$100, $200) through GetLabel's reverse numbering to the System 7 default
+names (1 Project 2 ... 7 Essential). `label` is now a searchable,
+available field, and the info pane shows it. Find gained a `pcre`
+operator using Python's `re` (case-sensitive via Match case), with invalid
+patterns producing no match.
+
 Decompilation used Ghidra 12.1.4 headless with the i386 slice at
 `/tmp/DiskTracker.i386`; pseudocode is in `/tmp/opencode/dt247-decomp/`.
 REA was configured to use the same local Ghidra via `GHIDRA_INSTALL_DIR`

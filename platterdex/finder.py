@@ -1,4 +1,4 @@
-"""FinderInfo flag names for the item information pane."""
+"""FinderInfo flag and label names for the item information pane."""
 
 FLAG_DESCRIPTORS = (
     (0x8000, "Locked — the file cannot be renamed, moved or deleted"),
@@ -18,6 +18,33 @@ FLAG_DESCRIPTORS = (
     (0x0002, "Has been inited — Finder initialised the desktop entry"),
     (0x0001, "Reserved — low Finder flag bit"),
 )
+
+# Finder stores a label as three flag bits: $80 = 1, $100 = 2, $200 = 4.
+# GetLabel numbers them in reverse order, so 1 is "Project 2" and 7 is
+# "Essential" (Technical Note TB 535). Names are the System 7 defaults;
+# a user's Labels control panel can rename them.
+LABEL_NAMES = (
+    "",             # no label
+    "Project 2",    # 0x80
+    "Project 1",    # 0x100
+    "Personal",     # 0x180
+    "Cool",         # 0x200
+    "Hot",          # 0x280
+    "Work",         # 0x300
+    "Essential",    # 0x380
+)
+
+
+def label_number(flags: int) -> int:
+    """Finder label number 0-7 from the three label flag bits."""
+    return ((1 if flags & 0x0080 else 0)
+            | (2 if flags & 0x0100 else 0)
+            | (4 if flags & 0x0200 else 0))
+
+
+def label_name(flags: int) -> str:
+    """Default Finder label name, or '' when no label bit is set."""
+    return LABEL_NAMES[label_number(flags)]
 
 
 def describe(flags: int) -> list[str]:

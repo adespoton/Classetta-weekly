@@ -27,8 +27,8 @@ from ..model.search import (
     search,
 )
 
-OPS = ("contains", "equals", "starts_with", "ends_with", "gt", "lt",
-       "gte", "lte")
+OPS = ("contains", "equals", "starts_with", "ends_with", "pcre",
+       "gt", "lt", "gte", "lte")
 SCOPES = (
     ("all", "All disks"),
     ("hierarchy", "Current hierarchy"),
@@ -45,6 +45,7 @@ class _Row(QWidget):
         self.op = QComboBox(self)
         self.op.addItems(OPS)
         self.value = QLineEdit(self)
+        self.value.setPlaceholderText("Text, or a PCRE pattern with op pcre")
         self.case = QCheckBox("Match case", self)
         layout = QHBoxLayout(self)
         layout.addWidget(self.field)

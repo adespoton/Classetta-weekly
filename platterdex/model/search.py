@@ -5,9 +5,11 @@ undecoded disk attributes) produce ``None`` rather than a false match,
 so the UI can tell the user that a query could not be answered.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
+from ..finder import label_name
 from ..kinds import kind_for
 from .catalog import CatalogDocument, Node, subtree_size
 
@@ -17,13 +19,13 @@ UNAVAILABLE = object()
 AVAILABLE_FIELDS = frozenset({
     "name", "size", "kind", "type", "creator", "created", "modified",
     "depth", "items", "descendants", "attribute", "parent name",
-    "ancestor name",
+    "ancestor name", "label",
 })
 
 # Manual criteria whose data lives in a resource fork or in undecoded
 # volume-header/flag bytes. Reported as unavailable, never as "no match".
 UNAVAILABLE_FIELDS = frozenset({
-    "label", "item note", "version", "finder comment", "disk type",
+    "item note", "version", "finder comment", "disk type",
     "scanned date", "labeled date", "free space", "serial number",
 })
 
@@ -39,6 +41,16 @@ class Criterion:
         value = _value(node, self.field)
         if value is UNAVAILABLE:
             return None
+        if self.op == "pcre":
+            if value is None:
+                return False
+            flags = 0 if self.case_sensitive else re.IGNORECASE
+            try:
+                pattern = re.compile(str(self.value), flags)
+            except re.error:
+                return None
+            values = value if isinstance(value, (list, tuple)) else [value]
+            return any(pattern.search(str(v)) for v in values)
         if self.op in ("contains", "equals", "starts_with", "ends_with"):
             if value is None:
                 return False
@@ -154,6 +166,8 @@ def _value(node: Node, field: str) -> object:
         return item.items
     if field == "descendants":
         return item.descendants
+    if field == "label":
+        return label_name(getattr(item, "finder_flags", 0))
     if field == "attribute":
         kind = item.kind
         if kind == "disk":
