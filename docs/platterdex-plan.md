@@ -176,12 +176,29 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   values now. Zeroed fields make 1.0.3 open a catalog with no list view.
 - 1.0.3 opens Platterdex-generated `.dt1` catalogs (type `CTLG`) without
   an error. Its Open dialog only lists `CTLG` documents.
-- DiskTracker 2.0 is **not** the 2.4.7 format: a catalog it saves itself
-  (`legacy-made.dtc`, 6768 bytes) uses the older short disk record and
-  dt1-style item records. It rejects 2.4.7-format output with -40 and
-  cannot be used to validate `write_dtc`; 2.4.7 itself is PPC-only and
-  cannot run under macrt. Producing a separate legacy-2.0 writer is an
-  open gap.
+- DiskTracker 2.0 and 2.4.7 share **one v2 header struct**. Every byte is
+  accounted for in both a real 2.4.7 catalog (`1989 Catalog.dtc`) and a
+  catalog saved by 2.0 itself (`legacy-made.dtc`):
+  - `0x000` signature, version, block size and checksums (34 bytes)
+  - `0x022` 18 column headers × 18 bytes = 324 bytes; 2.4.7 fills them,
+    2.0 leaves them zeroed, so this is the optional/reserved field
+  - `0x166` 18 u16 column widths, `0x18A` 3 u32, `0x196` 18 u16
+  - `0x1C8` `"1.00"`, `0x1E4` front-window Rect, `0x268` `"mark"`
+  - `0x26C` 132-byte first volume header, ending at `0x2F0`
+  These offsets are identical in both products; the shift seen against
+  dt1 is not a v2 offset shift. dt1 (version 1) is a separate,
+  incompatible struct and must not be forced into the v2 layout.
+- v2 item records also share one layout with optional fields: a leading
+  flags word (2 bytes in 2.0, 1 byte + pad in 2.4.7), then type, creator,
+  reserved u32, size, parent, created, modified, depth, item/descendant
+  counts, a Pascal name, and a tail (none in 2.0; 1 byte for files and
+  5 for folders/wide types in 2.4.7).
+- The disk record's `+0x18` byte changes meaning: a Pascal name length in
+  2.0, an attribute byte (e.g. `0xF4`, `0xE5`) in 2.4.7, with the name
+  echoed at `+0x19` and the real Pascal name at `+0x52` in both.
+- 2.0 rejects our 2.4.7 output with `-40` because our writer emits
+  2.4.7-style records and a 2.4.7-style tail; it opens real 2.4.7 catalogs
+  unchanged. 2.4.7 itself is PPC-only and cannot run under macrt.
 - A real 2.4.7 catalog carries a ~12 KB trailer after the last item
   (print tickets and volume metadata). Our writer omits it; the impact
   on 2.4.7 has not been tested in emulation.
