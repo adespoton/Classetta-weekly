@@ -137,7 +137,12 @@ class MainWindow(QMainWindow):
         self.notes_browser.setOpenExternalLinks(True)
         self.notes_dock = QDockWidget("Notes (Markdown)", self)
         self.notes_dock.setWidget(self.notes_browser)
+        self.notes_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.notes_dock)
+        self._notes_windows = []
 
         self.disk_map = DiskMapWidget(self)
         self.disk_map.node_selected.connect(self._reveal_node)
@@ -229,6 +234,8 @@ class MainWindow(QMainWindow):
         self.notes_dock.visibilityChanged.connect(self._notes_action.setChecked)
         self._edit_note_action = QAction("Edit &Note…", self)
         self._edit_note_action.triggered.connect(self.edit_note)
+        self._notes_window_action = QAction("Notes in &New Window", self)
+        self._notes_window_action.triggered.connect(self.open_notes_window)
         self.disk_dock.visibilityChanged.connect(self._disk_map_action.setChecked)
         self._help_action = QAction("&Help", self)
         self._help_action.triggered.connect(self.show_help)
@@ -264,6 +271,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self._info_action)
         view_menu.addAction(self._notes_action)
         view_menu.addAction(self._edit_note_action)
+        view_menu.addAction(self._notes_window_action)
         view_menu.addAction(self._disk_map_action)
         scan_menu = menubar.addMenu("&Scan")
         scan_menu.addAction(self._scan_folder_action)
@@ -959,7 +967,7 @@ class MainWindow(QMainWindow):
                        self._duplicates_action, self._assign_action,
                        self._sheet_action, self._update_action,
                        self._serial_action, self._locate_action,
-                       self._edit_note_action,
+                       self._edit_note_action, self._notes_window_action,
                        self._compare_action, self._expand_action):
             action.setEnabled(True)
         self._update_undo_action()
@@ -1203,3 +1211,19 @@ class MainWindow(QMainWindow):
             self._show_note(node)
             self._on_document_modified()
             self.statusBar().showMessage("Note saved as Markdown")
+
+    def open_notes_window(self) -> None:
+        """Open the selected item's note in a standalone full window."""
+        if self._document is None:
+            return
+        indexes = self.tree.selectionModel().selectedRows()
+        if not indexes:
+            self.statusBar().showMessage("Select an item to open its notes")
+            return
+        node = self._model.node_at(indexes[0])
+        if node is None:
+            return
+        dialog = NotesDialog(self._document, node.index, self)
+        self._notes_windows.append(dialog)
+        dialog.finished.connect(lambda: self._notes_windows.remove(dialog))
+        dialog.showMaximized()

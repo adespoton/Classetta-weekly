@@ -969,7 +969,9 @@ Exit: scan a folder or image, update it, see changed items.
 - **Rich-text notes**: `platterdex/notes.py` converts pasted/imported HTML
   to Markdown (keeping links and URLs) and renders Markdown to HTML. The
   Notes dialog edits Markdown and previews it; a Notes sidebar renders the
-  selected item's note. View→Notes and View→Edit Note expose both.
+  selected item's note (floatable/closable sidebar). View→Notes toggles
+  the sidebar, View→Edit Note opens a modal window and View→Notes in New
+  Window opens a non-modal maximised window.
 - Every data export offers JSON: the catalog, duplicate reports (CSV/JSON/
   text) and label sheets (PDF plus a JSON layout/fields dump).
 - `export/text.py` writes Text, CSV, XML and JSON with configurable
