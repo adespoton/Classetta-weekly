@@ -849,6 +849,8 @@ Label  Assign Template, Number of Copies, Add/Remove Label List,
 
 Edit menu parity: Cut, Copy, Paste, Clear and Select All operate on
 selected catalog items through `MainWindow` and the document model.
+Item menu adds Hide/Show, Set Attributes, Finder Label, New Folder,
+Put in Trash, Delete and Empty Trash.
 
 Host integration for the Finder-dependent commands: Launch uses macrt
 for classic Mac artifacts and the host opener otherwise; Show in Finder

@@ -57,3 +57,36 @@ def test_clear_marks_deleted(tmp_path):
     window.clear_selected()
     assert window._document.items[node.index].deleted
     window.close()
+
+
+def test_item_commands(tmp_path, monkeypatch):
+    window = _window(tmp_path)
+    root = window._model.index(0, 0)
+    index = window._model.index(0, 0, root)
+    window.tree.setCurrentIndex(index)
+    window.tree.selectionModel().select(
+        index, window.tree.selectionModel().SelectionFlag.Rows
+        | window.tree.selectionModel().SelectionFlag.Select)
+    node = window._model.node_at(index)
+
+    window.toggle_hidden_items()
+    assert window._document.items[node.index].finder_flags & 0x4000
+    monkeypatch.setattr(window, "_apply_to_selected",
+                        lambda change: change(node))
+    monkeypatch.setattr(
+        "platterdex.ui.main_window.QInputDialog.getItem",
+        lambda *a, **k: ("Hot", True))
+    window.set_finder_label()
+    assert window._document.items[node.index].finder_flags & 0x200
+
+    before = len(window._document.items)
+    monkeypatch.setattr(
+        "platterdex.ui.main_window.QInputDialog.getText",
+        lambda *a, **k: ("New Folder", True))
+    window.new_folder()
+    assert len(window._document.items) == before + 1
+
+    window._document.items[1].deleted = True
+    window.empty_trash()
+    assert len(window._document.items) == before
+    window.close()

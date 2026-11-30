@@ -18,6 +18,8 @@ from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QPixmap
 from PyQt6.QtPrintSupport import QPrinter
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QDialog,
     QDockWidget,
     QFileDialog,
     QProgressDialog,
@@ -35,6 +37,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget,
     QToolBar,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -86,6 +89,11 @@ SHORTCUTS = {
     "paste_action": "Primary+V",
     "clear_action": "Delete",
     "select_all_action": "Primary+A",
+    "hide_action": "Primary+Alt+H",
+    "attributes_action": "Primary+Shift+A",
+    "label_action": "Primary+Shift+Y",
+    "new_folder_action": "Primary+Shift+N",
+    "trash_action": "Primary+Backspace",
     "launch_action": "Primary+Alt+Return",
     "show_in_manager_action": "Primary+Shift+M",
     "page_setup_action": "Primary+Alt+P",
@@ -189,6 +197,20 @@ class MainWindow(QMainWindow):
         self._select_all_action = QAction("Select &All", self)
         self._select_all_action.triggered.connect(self.tree.selectAll)
         self._clipboard = []
+        self._hide_action = QAction("&Hide/Show Item", self)
+        self._hide_action.triggered.connect(self.toggle_hidden_items)
+        self._attributes_action = QAction("Set &Attributes…", self)
+        self._attributes_action.triggered.connect(self.set_attributes)
+        self._label_action = QAction("Finder &Label…", self)
+        self._label_action.triggered.connect(self.set_finder_label)
+        self._new_folder_action = QAction("&New Folder…", self)
+        self._new_folder_action.triggered.connect(self.new_folder)
+        self._trash_action = QAction("Put in &Trash", self)
+        self._trash_action.triggered.connect(self.clear_selected)
+        self._delete_action = QAction("&Delete", self)
+        self._delete_action.triggered.connect(self.clear_selected)
+        self._empty_trash_action = QAction("&Empty Trash", self)
+        self._empty_trash_action.triggered.connect(self.empty_trash)
         self._launch_action = QAction("&Launch", self)
         self._launch_action.triggered.connect(self.launch_selected)
         self._show_in_manager_action = QAction("Show in &File Manager", self)
@@ -370,6 +392,14 @@ class MainWindow(QMainWindow):
         item_menu.addAction(self._launch_action)
         item_menu.addAction(self._show_in_manager_action)
         item_menu.addAction(self._edit_note_action)
+        item_menu.addSeparator()
+        item_menu.addAction(self._hide_action)
+        item_menu.addAction(self._attributes_action)
+        item_menu.addAction(self._label_action)
+        item_menu.addAction(self._new_folder_action)
+        item_menu.addAction(self._trash_action)
+        item_menu.addAction(self._delete_action)
+        item_menu.addAction(self._empty_trash_action)
         view_menu = menubar.addMenu("&View")
         view_menu.addAction(self._tree_view_action)
         view_menu.addAction(self._column_view_action)
@@ -1097,6 +1127,10 @@ class MainWindow(QMainWindow):
                        self._cut_action, self._copy_action,
                        self._paste_action, self._clear_action,
                        self._select_all_action,
+                       self._hide_action, self._attributes_action,
+                       self._label_action, self._new_folder_action,
+                       self._trash_action, self._delete_action,
+                       self._empty_trash_action,
                        self._launch_action, self._show_in_manager_action,
                        self._page_setup_action, self._print_action,
                        self._compare_action, self._expand_action):
@@ -1495,3 +1529,104 @@ class MainWindow(QMainWindow):
         self._adopt(document, self.windowTitle(), auto_save=self._auto_save)
         self._on_document_modified()
         self.statusBar().showMessage(f"Pasted {len(self._clipboard)} item(s)")
+
+    def _apply_to_selected(self, change) -> None:
+        nodes = self._selected_items()
+        if not nodes:
+            self.statusBar().showMessage("Select items first")
+            return
+        for node in nodes:
+            change(node)
+        self._model.set_document(self._document)
+        self._on_document_modified()
+
+    def toggle_hidden_items(self) -> None:
+        def toggle(node):
+            item = node.item
+            item.finder_flags ^= 0x4000
+        self._apply_to_selected(toggle)
+        self.statusBar().showMessage("Toggled hidden flag")
+
+    def set_finder_label(self) -> None:
+        from ..finder import LABEL_NAMES
+        choices = ["(none)"] + list(LABEL_NAMES[1:])
+        choice, ok = QInputDialog.getItem(
+            self, "Finder label", "Label:", choices, 0, False)
+        if not ok:
+            return
+        number = choices.index(choice)
+        bits = ((0x80 if number & 1 else 0)
+                | (0x100 if number & 2 else 0)
+                | (0x200 if number & 4 else 0))
+        mask = 0x80 | 0x100 | 0x200
+
+        def apply(node):
+            item = node.item
+            item.finder_flags = (item.finder_flags & ~mask) | bits
+        self._apply_to_selected(apply)
+        self.statusBar().showMessage(f"Set Finder label to {choice}")
+
+    def set_attributes(self) -> None:
+        from ..finder import FLAG_DESCRIPTORS
+        nodes = self._selected_items()
+        if not nodes:
+            self.statusBar().showMessage("Select items first")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Set attributes")
+        boxes = []
+        for bit, text in FLAG_DESCRIPTORS:
+            box = QCheckBox(text, dialog)
+            box.setChecked(bool(nodes[0].item.finder_flags & bit))
+            boxes.append((bit, box))
+        layout = QVBoxLayout(dialog)
+        for _, box in boxes:
+            layout.addWidget(box)
+        buttons = QDialogButtonBox(dialog)
+        buttons.addButton(QDialogButtonBox.StandardButton.Ok)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        flags = 0
+        for bit, box in boxes:
+            if box.isChecked():
+                flags |= bit
+
+        def apply(node):
+            node.item.finder_flags = flags
+        self._apply_to_selected(apply)
+        self.statusBar().showMessage("Attributes updated")
+
+    def new_folder(self) -> None:
+        name, ok = QInputDialog.getText(self, "New folder", "Folder name:")
+        if not ok or not name.strip():
+            return
+        from disktracker import Item
+        from ..model.catalog import CatalogDocument
+
+        folder = Item(kind='folder', name=name.strip(), depth=1,
+                      type=b'\x00\x00\xff\xff', creator=b'MACS')
+        items = list(self._document.items) + [folder]
+        document = CatalogDocument.from_scan(items, path=self._document.path)
+        self._adopt(document, self.windowTitle(), auto_save=self._auto_save)
+        self._on_document_modified()
+        self.statusBar().showMessage(f"Created folder {folder.name}")
+
+    def empty_trash(self) -> None:
+        if self._document is None:
+            return
+        removed = sum(1 for item in self._document.items if getattr(item, 'deleted', False))
+        if not removed:
+            self.statusBar().showMessage("Trash is empty")
+            return
+        from ..model.catalog import CatalogDocument
+
+        items = [item for item in self._document.items
+                 if not getattr(item, 'deleted', False)]
+        document = CatalogDocument.from_scan(items, path=self._document.path)
+        self._adopt(document, self.windowTitle(), auto_save=self._auto_save)
+        self._on_document_modified()
+        self.statusBar().showMessage(f"Removed {removed} trashed item(s)")
