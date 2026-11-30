@@ -26,7 +26,12 @@ def test_actions_have_stable_object_names():
 
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
-    for name in inventory()["ui_actions"].values():
+    data = inventory()
+    for name in data["ui_actions"].values():
         action = window.findChild(QAction, name)
         assert action is not None, name
+    for name, sequence in data["keyboard_shortcuts"].items():
+        action = window.findChild(QAction, name)
+        assert action is not None, name
+        assert action.shortcut().toString() == sequence, name
     window.close()

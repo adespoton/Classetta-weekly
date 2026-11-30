@@ -983,7 +983,9 @@ Exit: scan a folder or image, update it, see changed items.
   A label template can use that image as a faded watermark.
 - Preferences dialog, JSON preferences, splash screen and bundled help
   are wired.
-- Still to do: keyboard model audit, accessibility and high-DPI polish.
+- Keyboard audit: every command has a shortcut in the `SHORTCUTS` table,
+  exposed by the capabilities inventory and checked by a test. Still to
+  do: accessibility and high-DPI polish.
 
 Exit: feature parity checklist in section 9 passes.
 

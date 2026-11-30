@@ -10,7 +10,7 @@ from ..labels.store import TemplateStore
 from disktracker import Item, write_dtc
 
 from PyQt6.QtCore import QEventLoop, QModelIndex, Qt
-from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QPixmap
+from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -69,6 +69,45 @@ from .sheet_dialog import SheetDialog
 from .update_dialog import UpdateReportDialog
 
 UNAVAILABLE = ("Disk label", "Label template")
+
+# Shortcuts for every command that can be triggered from the UI. Keeping
+# them in one table makes the keyboard model auditable and discoverable.
+SHORTCUTS = {
+    "open_item_action": "Ctrl+Return",
+    "up_action": "Alt+Up",
+    "open_action": "Ctrl+O",
+    "new_window_action": "Ctrl+N",
+    "close_action": "Ctrl+W",
+    "save_action": "Ctrl+S",
+    "save_as_action": "Ctrl+Shift+S",
+    "revert_action": "Ctrl+Shift+R",
+    "undo_action": "Ctrl+Z",
+    "find_action": "Ctrl+F",
+    "duplicates_action": "Ctrl+Shift+D",
+    "export_action": "Ctrl+E",
+    "preferences_action": "Ctrl+,",
+    "design_action": "Ctrl+Shift+T",
+    "assign_action": "Ctrl+Shift+L",
+    "sheet_action": "Ctrl+Shift+P",
+    "scan_folder_action": "Ctrl+Shift+F",
+    "update_action": "Ctrl+U",
+    "serial_action": "Ctrl+Alt+S",
+    "scan_image_action": "Ctrl+Shift+I",
+    "batch_action": "Ctrl+Shift+B",
+    "expand_action": "Ctrl+Shift+E",
+    "locate_action": "Ctrl+L",
+    "compare_action": "Ctrl+Shift+C",
+    "tree_view_action": "Ctrl+1",
+    "column_view_action": "Ctrl+2",
+    "disk_map_action": "Ctrl+3",
+    "hidden_action": "Ctrl+H",
+    "info_action": "Ctrl+I",
+    "notes_action": "Ctrl+Alt+N",
+    "edit_note_action": "Ctrl+Alt+E",
+    "notes_window_action": "Ctrl+Alt+Shift+N",
+    "help_action": "F1",
+    "quit_action": "Ctrl+Q",
+}
 BACKUP_LIMIT = 20  # on-disk snapshots kept for the Undo command
 
 
@@ -311,8 +350,12 @@ class MainWindow(QMainWindow):
         locating menus or coordinates.
         """
         for name, value in vars(self).items():
-            if isinstance(value, QAction) and not value.objectName():
-                value.setObjectName(name.lstrip('_'))
+            if isinstance(value, QAction):
+                key = name.lstrip('_')
+                if not value.objectName():
+                    value.setObjectName(key)
+                if not value.shortcut() and key in SHORTCUTS:
+                    value.setShortcut(QKeySequence(SHORTCUTS[key]))
 
     def name_column_width(self) -> int:
         """Default Name width: 32 'n' characters plus cell padding."""
