@@ -12,7 +12,7 @@ MM_PER_INCH = 25.4
 
 
 def render(template: LabelTemplate, values: Dict[str, str],
-           painter: QPainter, dpi: float = 96.0) -> None:
+           painter: QPainter, dpi: float = 96.0, nodes=None) -> None:
     """Draw one label at the given resolution."""
     scale = dpi / MM_PER_INCH
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -30,7 +30,7 @@ def render(template: LabelTemplate, values: Dict[str, str],
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(element.x * scale, element.y * scale,
                                     element.w * scale, element.h * scale))
-    for text, x, y, size in template.text_elements(values):
+    for text, x, y, size in template.text_elements(values, nodes):
         font = painter.font()
         font.setPointSizeF(size)
         painter.setFont(font)
@@ -39,7 +39,7 @@ def render(template: LabelTemplate, values: Dict[str, str],
 
 
 def to_image(template: LabelTemplate, values: Dict[str, str],
-             dpi: float = 96.0) -> QImage:
+             dpi: float = 96.0, nodes=None) -> QImage:
     """Preview a label as an RGB image."""
     scale = dpi / MM_PER_INCH
     image = QImage(int(template.width_mm * scale),
@@ -47,6 +47,6 @@ def to_image(template: LabelTemplate, values: Dict[str, str],
                    QImage.Format.Format_RGB32)
     image.fill(QColor("white"))
     painter = QPainter(image)
-    render(template, values, painter, dpi)
+    render(template, values, painter, dpi, nodes)
     painter.end()
     return image

@@ -16,7 +16,8 @@ MM_PER_INCH = 25.4
 def render_sheet(painter: QPainter, layout: SheetLayout,
                  template: LabelTemplate, values: Iterable[Dict[str, str]],
                  dpi: float = 96.0,
-                 new_page: Optional[Callable[[], None]] = None) -> int:
+                 new_page: Optional[Callable[[], None]] = None,
+                 nodes=None) -> int:
     """Draw all labels; return the number of pages used."""
     scale = dpi / MM_PER_INCH
     per_page = layout.cells - layout.start_cell
@@ -33,14 +34,14 @@ def render_sheet(painter: QPainter, layout: SheetLayout,
             x, y = layout.cell_position(cell)
             painter.save()
             painter.translate(int(x * scale), int(y * scale))
-            render(template, item_values, painter, dpi)
+            render(template, item_values, painter, dpi, nodes)
             painter.restore()
         pages += 1
     return max(pages, 1)
 
 
 def to_pdf(path, layout: SheetLayout, template: LabelTemplate,
-           values: Iterable[Dict[str, str]]) -> Path:
+           values: Iterable[Dict[str, str]], nodes=None) -> Path:
     """Write a PDF with one page per sheet of labels."""
     target = Path(path)
     writer = QPdfWriter(str(target))
@@ -51,6 +52,6 @@ def to_pdf(path, layout: SheetLayout, template: LabelTemplate,
     writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Unit.Millimeter)
     dpi = writer.resolution()
     painter = QPainter(writer)
-    render_sheet(painter, layout, template, values, dpi, writer.newPage)
+    render_sheet(painter, layout, template, values, dpi, writer.newPage, nodes)
     painter.end()
     return target

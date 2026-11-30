@@ -931,8 +931,9 @@ Exit: cross-disk duplicate report on `MacTech CD volumes 1-17.dtc`.
   with start cell, margins, gaps and offsets; PDF export works.
   Label→Sheet Layout exposes it. Copy counts are held in memory but
   not yet applied to the sheet.
-- Still to do: file-list template item with filter/columns and an
-  in-app print preview (PDF export covers the print path).
+- File-list template items hold a saved filter expression and columns;
+  the designer adds them and PDF/label rendering includes their rows.
+  Still to do: in-app print preview (PDF export covers the print path).
 
 Exit: design a floppy label, assign it to disks, print a sheet.
 

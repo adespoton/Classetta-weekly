@@ -104,5 +104,5 @@ class SheetDialog(QDialog):
         template = (LabelTemplate.load(template_path) if template_path
                     else LabelTemplate(self.template.currentText()))
         values = [values_for(node) for node in self.disks]
-        to_pdf(path, layout, template, values)
+        to_pdf(path, layout, template, values, self.disks)
         self._message.setText(f"Wrote {path}")

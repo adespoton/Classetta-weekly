@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..prefs import Preferences
 from .fields import FIELDS
 from .store import TemplateStore
 from .template import LabelTemplate
@@ -41,17 +42,20 @@ class LabelDesigner(QWidget):
         self.add_text = QPushButton("Add text", self)
         self.add_field = QPushButton("Add field", self)
         self.add_rect = QPushButton("Add rectangle", self)
+        self.add_filelist = QPushButton("Add file list", self)
         self.watermark_button = QPushButton("Set watermark…", self)
         self.save_button = QPushButton("Save template", self)
         self.add_text.clicked.connect(self._new_text)
         self.add_field.clicked.connect(self._new_field)
         self.add_rect.clicked.connect(self._new_rect)
+        self.add_filelist.clicked.connect(self._new_filelist)
         self.watermark_button.clicked.connect(self._set_watermark)
         self.save_button.clicked.connect(self.save)
 
         row = QVBoxLayout()
         for widget in (self.add_text, self.field, self.add_field,
-                       self.add_rect, self.watermark_button,
+                       self.add_rect, self.add_filelist,
+                       self.watermark_button,
                        self.save_button, self.view):
             row.addWidget(widget)
         self.setLayout(row)
@@ -70,6 +74,9 @@ class LabelDesigner(QWidget):
             elif element.kind == "field":
                 item = QGraphicsTextItem(f"<{element.field}>")
                 item.setDefaultTextColor(Qt.GlobalColor.darkBlue)
+            elif element.kind == "filelist":
+                item = QGraphicsTextItem("<file list>")
+                item.setDefaultTextColor(Qt.GlobalColor.darkGreen)
             elif element.kind == "rect":
                 item = QGraphicsRectItem(0, 0, element.w * SCALE,
                                          element.h * SCALE)
@@ -104,6 +111,25 @@ class LabelDesigner(QWidget):
     def _new_rect(self) -> None:
         self.sync()
         self.template.add_rect(2, 2, 20, 5)
+        self.rebuild()
+
+    def _new_filelist(self) -> None:
+        text, ok = QInputDialog.getText(
+            self, "File list", "Columns (comma separated)", "name,size")
+        if not ok:
+            return
+        columns = [part.strip() for part in text.split(",") if part.strip()]
+        if not columns:
+            return
+        names = sorted(Preferences.load().saved_filters)
+        choices = ["(none)"] + names
+        choice, ok = QInputDialog.getItem(
+            self, "File list", "Filter", choices, 0, False)
+        if not ok:
+            return
+        expression = Preferences.load().saved_filters.get(choice, {})
+        self.sync()
+        self.template.add_filelist(expression, columns)
         self.rebuild()
 
     def _set_watermark(self) -> None:

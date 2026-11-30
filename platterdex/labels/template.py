@@ -1,7 +1,8 @@
 """Label template model with a JSON persistence format."""
 
+import dataclasses
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -14,7 +15,7 @@ FORMAT_VERSION = 1
 class TemplateElement:
     """One drawn element. Coordinates and sizes are millimetres."""
 
-    kind: str  # text | field | rect | line
+    kind: str  # text | field | rect | line | filelist
     x: float = 0.0
     y: float = 0.0
     w: float = 0.0
@@ -22,6 +23,9 @@ class TemplateElement:
     text: str = ""
     field: str = ""
     font_size: float = 9.0
+    filter: Dict[str, Any] = dataclasses.field(default_factory=dict)
+    columns: List[str] = dataclasses.field(default_factory=list)
+    max_rows: int = 8
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -37,6 +41,9 @@ class TemplateElement:
             text=str(data.get("text", "")),
             field=str(data.get("field", "")),
             font_size=float(data.get("font_size", 9)),
+            filter=dict(data.get("filter", {}) or {}),
+            columns=list(data.get("columns", []) or []),
+            max_rows=int(data.get("max_rows", 8)),
         )
 
 
@@ -45,7 +52,7 @@ class LabelTemplate:
     name: str = "Untitled"
     width_mm: float = 70.0
     height_mm: float = 15.0
-    elements: List[TemplateElement] = field(default_factory=list)
+    elements: List[TemplateElement] = dataclasses.field(default_factory=list)
     watermark_path: str = ""
     watermark_opacity: float = 0.25
 
@@ -62,6 +69,20 @@ class LabelTemplate:
             raise ValueError(f"unknown label field {field_name!r}")
         element = TemplateElement("field", x=x, y=y, field=field_name,
                                   font_size=font_size)
+        self.elements.append(element)
+        return element
+
+    def add_filelist(self, filter_expr: Dict[str, Any],
+                     columns: List[str], x: float = 2, y: float = 2,
+                     font_size: float = 7.0, max_rows: int = 8
+                     ) -> TemplateElement:
+        """Add a table of items matching a saved filter expression."""
+        unknown = [c for c in columns if c not in FIELDS]
+        if unknown:
+            raise ValueError(f"unknown label fields: {unknown}")
+        element = TemplateElement("filelist", x=x, y=y, font_size=font_size,
+                                  filter=filter_expr, columns=list(columns),
+                                  max_rows=max_rows)
         self.elements.append(element)
         return element
 
@@ -101,8 +122,9 @@ class LabelTemplate:
     def load(cls, path) -> "LabelTemplate":
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
-    def text_elements(self, values: Dict[str, str]) -> List[Tuple[str, float, float, float]]:
-        """Resolve text/field elements to ``(text, x, y, font_size)``."""
+    def text_elements(self, values: Dict[str, str], nodes=None
+                      ) -> List[Tuple[str, float, float, float]]:
+        """Resolve text/field/file-list elements to ``(text, x, y, size)``."""
         out = []
         for element in self.elements:
             if element.kind == "text":
@@ -110,4 +132,33 @@ class LabelTemplate:
             elif element.kind == "field":
                 out.append((values.get(element.field, ""), element.x, element.y,
                             element.font_size))
+            elif element.kind == "filelist" and nodes:
+                out.extend(_filelist(element, nodes))
         return out
+
+
+def _filelist(element: TemplateElement, nodes) -> List[Tuple[str, float, float, float]]:
+    from ..model.search import expression_from_dict
+
+    expression = (expression_from_dict(element.filter)
+                  if element.filter else None)
+    rows = []
+    for node in nodes:
+        if expression is not None:
+            result = expression.matches(node)
+            if result is not True:
+                continue
+        if len(rows) >= element.max_rows:
+            break
+        rows.append("  ".join(values_for_node(node, column)
+                              for column in element.columns))
+    step = element.font_size * 0.45
+    return [(text, element.x, element.y + index * step, element.font_size)
+            for index, text in enumerate(rows)]
+
+
+def values_for_node(node, field: str) -> str:
+    from .fields import values_for
+
+    value = values_for(node).get(field, "")
+    return "" if value is None else str(value)
