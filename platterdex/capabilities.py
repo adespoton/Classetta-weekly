@@ -46,6 +46,8 @@ def inventory() -> dict:
         "search_operators": list(OPS),
         "search_scopes": [key for key, _ in SCOPES],
         "export_formats": ["text", "csv", "xml", "json"],
+        "duplicate_export_formats": ["csv", "json", "text"],
+        "label_export_formats": ["pdf", "json"],
         "catalog_formats": [1, 2],
         "extended_format": ".dtx",
         "model_api": [

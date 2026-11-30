@@ -1,5 +1,7 @@
-"""Sheet layout editor and PDF export dialog."""
+"""Sheet layout editor, PDF and JSON export dialog."""
 
+import json
+from pathlib import Path
 from typing import List
 
 from PyQt6.QtWidgets import (
@@ -54,6 +56,9 @@ class SheetDialog(QDialog):
         buttons = QDialogButtonBox(self)
         export = buttons.addButton("Export PDF…", QDialogButtonBox.ButtonRole.ActionRole)
         export.clicked.connect(self.export_pdf)
+        self._export_json = buttons.addButton(
+            "Export JSON…", QDialogButtonBox.ButtonRole.ActionRole)
+        self._export_json.clicked.connect(self.export_json)
         buttons.addButton(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
 
@@ -65,6 +70,23 @@ class SheetDialog(QDialog):
     def sheet_layout(self) -> SheetLayout:
         return SheetLayout(**{name: spin.value()
                               for name, spin in self._spins.items()})
+
+    def export_json(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export label sheet JSON", "labels.json", "JSON (*.json)")
+        if not path:
+            return
+        data = {
+            "template": self.template.currentText(),
+            "layout": {name: spin.value() for name, spin in self._spins.items()},
+            "disks": [
+                {"name": node.item.name, "fields": values_for(node)}
+                for node in self.disks
+            ],
+        }
+        Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                              encoding="utf-8")
+        self._message.setText(f"Wrote {path}")
 
     def export_pdf(self) -> None:
         path, _ = QFileDialog.getSaveFileName(

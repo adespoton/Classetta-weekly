@@ -1,6 +1,7 @@
 """Duplicate-file detection over verified item fields."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from .catalog import CatalogDocument, Node
@@ -69,10 +70,19 @@ def find_duplicates(document: CatalogDocument,
 
 def export_duplicates(groups: Sequence[DuplicateGroup], path,
                       fmt: str = "csv") -> None:
-    """Write a duplicate report to ``path`` (CSV or text)."""
+    """Write a duplicate report to ``path`` (CSV, JSON or text)."""
     import csv
+    import json
 
     target = str(path)
+    if fmt == "json":
+        data = [{"criteria": list(group.key),
+                 "locations": group.locations}
+                for group in groups]
+        Path(target).write_text(json.dumps(data, indent=2,
+                                           ensure_ascii=False) + "\n",
+                                encoding="utf-8")
+        return
     with open(target, "w", newline="", encoding="utf-8") as handle:
         if fmt == "csv":
             writer = csv.writer(handle)

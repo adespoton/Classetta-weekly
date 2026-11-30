@@ -7,6 +7,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -16,7 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..model.catalog import CatalogDocument, Node
-from ..model.duplicates import AVAILABLE_CRITERIA, find_duplicates
+from ..model.duplicates import AVAILABLE_CRITERIA, export_duplicates, find_duplicates
 from .find_dialog import SCOPES
 
 
@@ -50,14 +52,25 @@ class DuplicateDialog(QDialog):
         buttons = QDialogButtonBox(self)
         find_button = buttons.addButton("Find", QDialogButtonBox.ButtonRole.ActionRole)
         find_button.clicked.connect(self.run)
+        self._export_button = buttons.addButton(
+            "Export…", QDialogButtonBox.ButtonRole.ActionRole)
+        self._export_button.clicked.connect(self.export)
         buttons.addButton(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
+
+        self._export_format = QComboBox(self)
+        self._export_format.addItems(("CSV", "JSON", "Text"))
+        export_row = QHBoxLayout()
+        export_row.addWidget(QLabel("Export format"))
+        export_row.addWidget(self._export_format)
+        export_row.addStretch(1)
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Match items on"))
         layout.addWidget(self.criteria_list)
         layout.addWidget(QLabel("Search in"))
         layout.addWidget(self._scope)
+        layout.addLayout(export_row)
         layout.addWidget(buttons)
         layout.addWidget(self._message)
         layout.addWidget(self.tree, 1)
@@ -85,6 +98,20 @@ class DuplicateDialog(QDialog):
                 ])
                 child.setData(0, 1, node)
         self._message.setText(f"{len(self.groups)} duplicate group(s)")
+
+    def export(self) -> None:
+        if not self.groups:
+            self._message.setText("Run Find before exporting")
+            return
+        fmt = self._export_format.currentText()
+        suffix = {"CSV": ".csv", "JSON": ".json", "Text": ".txt"}[fmt]
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export duplicates", "duplicates" + suffix,
+            f"{fmt} (*{suffix});;All files (*)")
+        if not path:
+            return
+        export_duplicates(self.groups, path, fmt.lower())
+        self._message.setText(f"Exported {len(self.groups)} group(s) to {path}")
 
     def _disk_name(self, node: Node) -> str:
         parent = node

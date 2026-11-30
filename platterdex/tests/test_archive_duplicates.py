@@ -42,3 +42,9 @@ def test_duplicates_inside_archives(tmp_path):
     export_duplicates(groups, out)
     text = out.read_text(encoding='utf-8')
     assert 'stuff.zip: readme.txt' in text
+    data_path = tmp_path / 'dups.json'
+    export_duplicates(groups, data_path, fmt='json')
+    import json
+    data = json.loads(data_path.read_text(encoding='utf-8'))
+    assert data[0]['criteria'][-1] == 'stuff.zip'
+    assert 'stuff.zip: readme.txt' in data[0]['locations']

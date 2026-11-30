@@ -963,6 +963,8 @@ Exit: scan a folder or image, update it, see changed items.
 
 ### M6 — Export, print, polish (2–3 days)
 
+- Every data export offers JSON: the catalog, duplicate reports (CSV/JSON/
+  text) and label sheets (PDF plus a JSON layout/fields dump).
 - `export/text.py` writes Text, CSV, XML and JSON with configurable
   columns, delimiter, headers, depth indent and scope. File→Export
   adds preview, Save As, clipboard copy and PDF catalog printing via
