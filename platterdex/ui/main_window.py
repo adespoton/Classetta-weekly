@@ -478,7 +478,11 @@ class MainWindow(QMainWindow):
         elif not lowered.endswith(suffix):
             path += suffix
         target = self._document.save(path, fmt=version)
-        self.statusBar().showMessage(f"Saved {target.name} as format {version}")
+        doc = self._document
+        flavor = ("1.x" if version == 1 else
+                  "2.0" if getattr(doc, "legacy_v2", False) else "2.4.7")
+        self.statusBar().showMessage(
+            f"Saved {target.name} as format {version} ({flavor})")
         self._auto_save = target.suffix.lower() == ".dtx"
         self._save_action.setEnabled(not self._auto_save)
         self._update_undo_action()
@@ -1003,8 +1007,11 @@ class MainWindow(QMainWindow):
                 self._model.set_document(self._document)
                 self.columns.set_document(self._document)
         target = self._document.save()
+        doc = self._document
+        flavor = ("1.x" if doc.format == 1 else
+                  "2.0" if getattr(doc, "legacy_v2", False) else "2.4.7")
         self.statusBar().showMessage(
-            f"Saved {target.name}" +
+            f"Saved {target.name} ({flavor})" +
             (f" with {count} indexed archive item(s)" if count else ""))
 
     def open(self, path: str | Path) -> None:
@@ -1105,6 +1112,13 @@ class MainWindow(QMainWindow):
             f"Descendants: {item.descendants}",
             "",
         ]
+        doc = self._document
+        fmt = "1.x" if doc.format == 1 else (
+            "2.0" if getattr(doc, "legacy_v2", False) else "2.4.7")
+        lines.append(f"Catalog format: {fmt}")
+        serial = doc.serials.get(node.index)
+        if serial:
+            lines.append(f"Serial: {serial}")
         from ..finder import describe
 
         flags = (getattr(item, "finder_flags", 0)
