@@ -174,6 +174,10 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   at 0x1E4 in 2.4.7 (`_ReadInFile` restores it when "remember window
   positions" is on). These are written from canonical real-catalog
   values now. Zeroed fields make 1.0.3 open a catalog with no list view.
+  Patches to candidate dt1 Rect offsets (`0x190`–`0x1C4`) made no
+  difference to the window; the 32-byte block alone is sufficient. A
+  generated `.dt1` with that block opens at the same default window
+  geometry as a real catalog. No separate dt1 Rect is needed.
 - 1.0.3 opens Platterdex-generated `.dt1` catalogs (type `CTLG`) without
   an error. Its Open dialog only lists `CTLG` documents.
 - DiskTracker 2.0 and 2.4.7 share **one v2 header struct**. Every byte is
