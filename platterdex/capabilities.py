@@ -40,6 +40,8 @@ def inventory() -> dict:
             "hidden": "hidden_action",
             "info": "info_action",
             "disk_map": "disk_map_action",
+            "notes": "notes_action",
+            "edit_note": "edit_note_action",
         },
         "search_fields": sorted(AVAILABLE_FIELDS),
         "unavailable_fields": sorted(UNAVAILABLE_FIELDS),

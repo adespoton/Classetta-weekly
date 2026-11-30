@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QLabel,
     QPlainTextEdit,
+    QTextBrowser,
     QProgressBar,
     QPushButton,
     QStackedWidget,
@@ -60,6 +61,7 @@ from .catalog_tree import CatalogTreeView
 from .column_browser import ColumnBrowser
 from .disk_map import DiskMapWidget
 from .export_dialog import ExportDialog
+from .notes_dialog import NotesDialog
 from .find_dialog import FindDialog
 from .label_dialog import AssignLabelDialog
 from .preferences_dialog import PreferencesDialog
@@ -130,6 +132,12 @@ class MainWindow(QMainWindow):
         self.info_dock = QDockWidget("Item information", self)
         self.info_dock.setWidget(info_widget)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
+
+        self.notes_browser = QTextBrowser(self)
+        self.notes_browser.setOpenExternalLinks(True)
+        self.notes_dock = QDockWidget("Notes (Markdown)", self)
+        self.notes_dock.setWidget(self.notes_browser)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.notes_dock)
 
         self.disk_map = DiskMapWidget(self)
         self.disk_map.node_selected.connect(self._reveal_node)
@@ -215,6 +223,12 @@ class MainWindow(QMainWindow):
         self._info_action.setChecked(True)
         self._info_action.triggered.connect(self.info_dock.setVisible)
         self.info_dock.visibilityChanged.connect(self._info_action.setChecked)
+        self._notes_action = QAction("&Notes", self, checkable=True)
+        self._notes_action.setChecked(True)
+        self._notes_action.triggered.connect(self.notes_dock.setVisible)
+        self.notes_dock.visibilityChanged.connect(self._notes_action.setChecked)
+        self._edit_note_action = QAction("Edit &Note…", self)
+        self._edit_note_action.triggered.connect(self.edit_note)
         self.disk_dock.visibilityChanged.connect(self._disk_map_action.setChecked)
         self._help_action = QAction("&Help", self)
         self._help_action.triggered.connect(self.show_help)
@@ -248,6 +262,8 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self._hidden_action)
         view_menu.addAction(self._info_action)
+        view_menu.addAction(self._notes_action)
+        view_menu.addAction(self._edit_note_action)
         view_menu.addAction(self._disk_map_action)
         scan_menu = menubar.addMenu("&Scan")
         scan_menu.addAction(self._scan_folder_action)
@@ -943,6 +959,7 @@ class MainWindow(QMainWindow):
                        self._duplicates_action, self._assign_action,
                        self._sheet_action, self._update_action,
                        self._serial_action, self._locate_action,
+                       self._edit_note_action,
                        self._compare_action, self._expand_action):
             action.setEnabled(True)
         self._update_undo_action()
@@ -1163,3 +1180,26 @@ class MainWindow(QMainWindow):
         if not self._fork_available:
             lines += [f"{name}: not stored in this catalog" for name in UNAVAILABLE]
         self.info.setPlainText("\n".join(lines))
+        self._show_note(node)
+
+    def _show_note(self, node) -> None:
+        from ..notes import markdown_to_html
+        extra = self._document.extras.get(node.index) if self._document else None
+        note = extra.note if extra is not None else ""
+        self.notes_browser.setHtml(markdown_to_html(note) if note else "")
+
+    def edit_note(self) -> None:
+        if self._document is None:
+            return
+        indexes = self.tree.selectionModel().selectedRows()
+        if not indexes:
+            self.statusBar().showMessage("Select an item to edit its notes")
+            return
+        node = self._model.node_at(indexes[0])
+        if node is None:
+            return
+        dialog = NotesDialog(self._document, node.index, self)
+        if dialog.exec():
+            self._show_note(node)
+            self._on_document_modified()
+            self.statusBar().showMessage("Note saved as Markdown")

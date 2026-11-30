@@ -966,6 +966,10 @@ Exit: scan a folder or image, update it, see changed items.
 
 ### M6 — Export, print, polish (2–3 days)
 
+- **Rich-text notes**: `platterdex/notes.py` converts pasted/imported HTML
+  to Markdown (keeping links and URLs) and renders Markdown to HTML. The
+  Notes dialog edits Markdown and previews it; a Notes sidebar renders the
+  selected item's note. View→Notes and View→Edit Note expose both.
 - Every data export offers JSON: the catalog, duplicate reports (CSV/JSON/
   text) and label sheets (PDF plus a JSON layout/fields dump).
 - `export/text.py` writes Text, CSV, XML and JSON with configurable
