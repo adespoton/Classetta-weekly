@@ -13,6 +13,9 @@ def test_inventory_lists_every_surface():
     assert set(data["filter_expression"]["groups"]) == {"and", "or", "xor"}
     assert "contains" in data["search_operators"]
     assert "all" in data["search_scopes"]
+    assert "json" in data["export_formats"]
+    assert "json" in data["duplicate_export_formats"]
+    assert "json" in data["label_export_formats"]
 
 
 def test_actions_have_stable_object_names():
