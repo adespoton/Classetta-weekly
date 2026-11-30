@@ -354,6 +354,7 @@ class MainWindow(QMainWindow):
         self._active_workers = []
 
         self._name_actions()
+        self._describe_widgets()
         self.statusBar().showMessage("No catalog open")
         if path is not None:
             self.open(path)
@@ -1285,3 +1286,17 @@ class MainWindow(QMainWindow):
         self._notes_windows.append(dialog)
         dialog.finished.connect(lambda: self._notes_windows.remove(dialog))
         dialog.showMaximized()
+
+    def _describe_widgets(self) -> None:
+        """Give assistive technology names and hover hints for key panes."""
+        descriptions = {
+            self.tree: ("Catalog tree", "Items in the open catalog"),
+            self.columns: ("Column browser", "Browse items by column"),
+            self.info: ("Item information", "Details of the selected item"),
+            self.notes_browser: ("Notes", "Rendered Markdown notes"),
+            self.disk_map: ("Disk usage map", "Disk space by item"),
+            self._breadcrumb: ("Path", "Current hierarchy"),
+        }
+        for widget, (name, tip) in descriptions.items():
+            widget.setAccessibleName(name)
+            widget.setToolTip(tip)

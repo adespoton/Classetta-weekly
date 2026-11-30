@@ -44,6 +44,9 @@ def test_actions_have_stable_object_names():
     for name in data["ui_actions"].values():
         action = window.findChild(QAction, name)
         assert action is not None, name
+    for widget in (window.tree, window.columns, window.info,
+                   window.notes_browser, window.disk_map, window._breadcrumb):
+        assert widget.accessibleName(), type(widget).__name__
     for name, sequence in data["keyboard_shortcuts"].items():
         action = window.findChild(QAction, name)
         assert action is not None, name

@@ -987,8 +987,8 @@ Exit: scan a folder or image, update it, see changed items.
   exposed by the capabilities inventory and checked by a test. Shortcuts
   use a `Primary` token resolved through `PLATFORM_PRIMARY`: ⌘ on macOS,
   Ctrl by default (Windows, Linux, ...), with room for more exceptions.
-  Cmd+H is left to Hide Application. Still to do: accessibility and
-  high-DPI polish.
+  Cmd+H is left to Hide Application. Key panes have accessible names and
+  tooltips; HiDPI keeps fractional device pixel ratios.
 
 Exit: feature parity checklist in section 9 passes.
 

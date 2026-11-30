@@ -53,6 +53,11 @@ def inventory() -> dict:
             name: QKeySequence(resolve_shortcut(sequence)).toString()
             for name, sequence in SHORTCUTS.items()
         },
+        "accessibility": {
+            "named_widgets": ["tree", "columns", "info", "notes_browser",
+                              "disk_map", "breadcrumb"],
+            "hidpi": "fractional device pixel ratios preserved",
+        },
         "search_fields": sorted(AVAILABLE_FIELDS),
         "unavailable_fields": sorted(UNAVAILABLE_FIELDS),
         "search_operators": list(OPS),

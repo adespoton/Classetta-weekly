@@ -11,6 +11,11 @@ from .ui.main_window import MainWindow
 
 def main(argv=None) -> int:
     argv = sys.argv if argv is None else argv
+    if QApplication.instance() is None:
+        # Keep fractional device pixel ratios instead of rounding to 1x,
+        # so icons and the disk-map treemap stay sharp on HiDPI screens.
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(argv)
     pixmap = QPixmap(360, 120)
     pixmap.fill(QColor("#20242b"))
