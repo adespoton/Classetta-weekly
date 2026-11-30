@@ -363,11 +363,12 @@ def test_a_segmented_udif_is_refused():
         dmg.read_udif(img)
 
 
-def test_a_udif_with_two_block_tables_is_refused():
+def test_a_udif_with_two_block_tables_is_read():
+    # UDIF images may carry more than one blkx table: macrt merges their
+    # runs, so a second identical table must not change the result.
     raw = _volume_raw()
     img = _udif(raw, extra_tables=1)
-    with pytest.raises(DmgError, match="2 block tables"):
-        dmg.read_udif(img)
+    assert dmg.read_udif(img) == raw
 
 
 def test_a_udif_without_a_blkx_table_is_damaged():
