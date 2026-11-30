@@ -293,6 +293,9 @@ def write_dtc(items: List[Union[Item, dict]], original: bytes = None,
     # Ghidra decompilation of _ReadInFile indexes a 32-bit array, so its
     # "[0x72]" and "[0x9a]" are byte offsets 0x1C8 and 0x268.
     header[0x1C8:0x1CC] = b"1.00"
+    # DiskTracker 2.0 also reads the two words just after the version
+    # string; zero there makes it jump through a bad pointer and crash.
+    header[0x1CC:0x1D0] = b"\x00\x01\x00\x01"
     header[0x268:0x26C] = b"mark"
     # Window layout and front-window Rect; see the constants above.
     header[WINDOW_LAYOUT_V2:WINDOW_LAYOUT_V2 + len(WINDOW_LAYOUT)] = WINDOW_LAYOUT

@@ -257,6 +257,10 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
 - macrt now implements `GetLabel` ($ABC9 / IconDispatch $50B), so DiskTracker
   no longer reports it as an unimplemented trap. Default System 7 label
   names and RGB colours are used.
+- The generated 2.4.x header also needs the two words after `"1.00"` at
+  `0x1CC` set to `00 01 00 01`; zero there makes 2.0 jump through a bad
+  pointer and crash with system error 3 at `PC $2A`. `write_dtc` now emits
+  them.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be
