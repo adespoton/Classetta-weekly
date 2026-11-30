@@ -2,9 +2,26 @@
 
 from pathlib import Path
 
-from disktracker import Item, parse_dtc, write_dtc
+from disktracker import Item, is_legacy_v2, parse_dtc, write_dtc
 from disktracker.disktracker import HEADER_SIZE
 from disktracker.writer import VOLUME_HEADER_DEFAULTS, VOLUME_HEADER_DEFAULTS_OFF
+
+FIXTURE = Path(__file__).parent / 'fixtures' / 'legacy20.dtc'
+
+
+def test_247_catalogs_are_not_legacy():
+    for path in Path(__file__).parents[2].glob('dt2/*.dtc'):
+        assert not is_legacy_v2(path.read_bytes()), path.name
+
+
+def test_real_legacy_catalog_detected_and_round_tripped():
+    data = FIXTURE.read_bytes()
+    assert is_legacy_v2(data)
+    items = parse_dtc(data)
+    assert len(items) > 20
+    assert any(i.kind == 'disk' and i.name == 'Untitled' for i in items)
+    assert any(i.name == 'alpha.txt' and i.parent == 5596 for i in items)
+    assert write_dtc(items, original=data, legacy_v2=True) == data
 
 
 def test_generated_catalog_has_volume_header_defaults():
