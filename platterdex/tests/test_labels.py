@@ -142,3 +142,18 @@ def test_designer_adds_and_saves(document, tmp_path):
     path = designer.save()
     assert path.exists()
     assert len(LabelTemplate.load(path).elements) == 2
+
+
+def test_label_template_persists_in_catalog_header(tmp_path):
+    from platterdex.model.catalog import CatalogDocument
+    path = Path(__file__).resolve().parents[2] / "dt2" / "1989 Catalog.dtc"
+    if not path.exists():
+        pytest.skip("sample catalog is not present")
+    doc = CatalogDocument.load(path)
+    assert doc.label_templates.get(0) == "CD 01"
+    doc.label_templates[0] = "New Sheet"
+    out = doc.save(tmp_path / "labelled.dtc")
+    raw = out.read_bytes()
+    assert raw[0x29A:0x29A + 1 + 9] == b"\x09New Sheet"
+    again = CatalogDocument.load(out)
+    assert again.label_templates.get(0) == "New Sheet"

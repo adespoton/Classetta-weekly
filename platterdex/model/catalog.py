@@ -215,6 +215,17 @@ class CatalogDocument:
         # Label assignments are application state, not catalog bytes:
         # the original stores them in a volume block this corpus lacks.
         self.label_templates: Dict[int, str] = {}
+        if self.format == 2 and raw and len(raw) >= 0x2F0:
+            for index, item in enumerate(items):
+                if item.kind != "disk":
+                    continue
+                at = getattr(item, "offset", 0) - 0x88 + 0x32
+                if at < 0 or at + 1 > len(raw):
+                    continue
+                length = raw[at]
+                name = raw[at + 1:at + 1 + length]
+                if 1 <= length <= 31 and all(0x20 <= b < 0x7F for b in name):
+                    self.label_templates[index] = name.decode("mac_roman")
         self.label_copies: Dict[int, int] = {}
         self.serials: Dict[int, int] = {}
         if extended is not None and extended.serials:
@@ -389,6 +400,21 @@ class CatalogDocument:
                              legacy_v2=self.legacy_v2)
         else:
             data = write_dtc(self.items)
+        if version == 2 and self.label_templates and len(data) >= 0x2F0:
+            mutable = bytearray(data)
+            for index, name in self.label_templates.items():
+                if not (0 <= index < len(self.items)):
+                    continue
+                item = self.items[index]
+                if item.kind != "disk":
+                    continue
+                at = getattr(item, "offset", 0) - 0x88 + 0x32
+                if at < 0 or at + 1 >= len(mutable):
+                    continue
+                encoded = name.encode("mac_roman", "replace")[:31]
+                mutable[at] = len(encoded)
+                mutable[at + 1:at + 1 + len(encoded)] = encoded
+            data = bytes(mutable)
         if version == 2 and target.suffix.lower() == ".dtx":
             extended = self.extended or ExtendedIndex(dtc=data)
             extended.dtc = data
