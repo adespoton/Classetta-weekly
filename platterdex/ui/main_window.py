@@ -55,6 +55,7 @@ from ..scan.recursive import expand_archives, scan_recursive
 from ..scan.worker import ScanWorker
 from ..scan.serials import assign_serials
 from ..scan.update import apply_changes, reconcile
+from ..scan.watch import PathWatcher
 from .batch_dialog import BatchScanDialog
 from .compare_dialog import CompareDialog
 from .duplicate_dialog import DuplicateDialog
@@ -355,6 +356,8 @@ class MainWindow(QMainWindow):
 
         self._name_actions()
         self._describe_widgets()
+        self._watcher = None
+        self._setup_watcher()
         self.statusBar().showMessage("No catalog open")
         if path is not None:
             self.open(path)
@@ -652,6 +655,7 @@ class MainWindow(QMainWindow):
 
     def edit_preferences(self) -> None:
         PreferencesDialog(self._preferences, self).exec()
+        self.refresh_preferences()
 
     def design_template(self) -> None:
         designer = LabelDesigner(store=self._template_store, parent=self)
@@ -1300,3 +1304,31 @@ class MainWindow(QMainWindow):
         for widget, (name, tip) in descriptions.items():
             widget.setAccessibleName(name)
             widget.setToolTip(tip)
+
+    def _setup_watcher(self) -> None:
+        prefs = self._preferences.scan
+        if self._watcher is not None:
+            self._watcher.stop()
+            self._watcher = None
+        if not prefs.auto_scan_enabled or not prefs.watched_paths:
+            return
+        self._watcher = PathWatcher(prefs.watched_paths, parent=self)
+        self._watcher.changed.connect(self._auto_update_from)
+
+    def _auto_update_from(self, path: str) -> None:
+        if self._document is None or not Path(path).is_dir():
+            return
+        scanned = scan_directory(path)
+        changes = reconcile(self._document, scanned)
+        if not changes:
+            return
+        apply_changes(self._document, changes)
+        self._model.set_document(self._document)
+        self.columns.set_document(self._document)
+        self._persist()
+        self.statusBar().showMessage(
+            f"Auto-updated {len(changes)} change(s) from {path}")
+
+    def refresh_preferences(self) -> None:
+        self._preferences = Preferences.load()
+        self._setup_watcher()

@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QLineEdit,
     QVBoxLayout,
 )
 
@@ -32,6 +33,9 @@ class PreferencesDialog(QDialog):
         self.hidden.setChecked(preferences.show_hidden)
         self.auto_scan = QCheckBox("Enable auto-scanner", self)
         self.auto_scan.setChecked(preferences.scan.auto_scan_enabled)
+        self.watched_paths = QLineEdit(
+            ", ".join(preferences.scan.watched_paths), self)
+        self.watched_paths.setPlaceholderText("Comma-separated folders to watch")
         self.id_files = QCheckBox("Create ID files when scanning", self)
         self.id_files.setChecked(preferences.scan.create_id_files)
         self.recursive = QCheckBox("Recurse into images and archives", self)
@@ -45,6 +49,7 @@ class PreferencesDialog(QDialog):
         layout.addRow(self.read_only)
         layout.addRow(self.hidden)
         layout.addRow(self.auto_scan)
+        layout.addRow("Watched paths", self.watched_paths)
         layout.addRow(self.id_files)
         layout.addRow(self.recursive)
         layout.addRow(self.capture_bndl)
@@ -63,6 +68,10 @@ class PreferencesDialog(QDialog):
         self.preferences.read_only_open = self.read_only.isChecked()
         self.preferences.show_hidden = self.hidden.isChecked()
         self.preferences.scan.auto_scan_enabled = self.auto_scan.isChecked()
+        self.preferences.scan.watched_paths = [
+            path.strip() for path in self.watched_paths.text().split(",")
+            if path.strip()
+        ]
         self.preferences.scan.create_id_files = self.id_files.isChecked()
         self.preferences.scan.recursive_scanning = self.recursive.isChecked()
         self.preferences.scan.capture_bndl = self.capture_bndl.isChecked()

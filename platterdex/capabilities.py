@@ -66,6 +66,11 @@ def inventory() -> dict:
         "duplicate_export_formats": ["csv", "json", "text"],
         "label_export_formats": ["pdf", "json"],
         "catalog_formats": [1, 2],
+        "auto_scan": {
+            "prefs": "Preferences.scan.auto_scan_enabled / watched_paths",
+            "watcher": "platterdex.scan.watch.PathWatcher",
+            "update": "MainWindow._auto_update_from(path)",
+        },
         "extended_format": ".dtx",
         "model_api": [
             "CatalogDocument.load(path)",

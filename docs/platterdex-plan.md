@@ -898,10 +898,9 @@ Exit: browse real multi-disk catalogs comfortably; save without byte loss.
 - `platterdex/model/search.py` is done: criteria, AND/OR/XOR,
   match case, all four scopes, and tri-state handling of unavailable
   fields. Real-catalog queries are unit-tested.
-- Simple Find dialog is wired (up to six criteria, AND/OR, scopes,
-  double-click to reveal in the tree).
-- Still to do: saved filter editor with arbitrary grouping and XOR in
-  the UI; duplicate pre-filtering; result export.
+- Find dialog supports nested groups with AND/OR/XOR, named filters in
+  `Preferences.saved_filters`, scopes, and double-click to reveal.
+  Duplicate pre-filtering and result export are wired.
 
 Exit: every criterion backed by the data fork works against real
 catalogs; resource-fork criteria are reported as unavailable.
@@ -958,9 +957,10 @@ Exit: design a floppy label, assign it to disks, print a sheet.
   Image and Batch Scan are wired.
 - ID filenames are a Platterdex convention: the manual describes the
   purpose but not the name. Serials and ID files never touch `.dtc`.
-- Still to do: applying update changes to the catalog, locating
-  mounted volumes in the UI, preference editor, and automatic watching
-  of `watched_paths`.
+- Update changes apply through `scan/update.py::apply_changes`, mounted
+  volumes can be located in the UI, and the preference editor is wired.
+  `scan/watch.py` polls `watched_paths` and applies updates automatically
+  through the normal reconcile/apply path.
 
 Exit: scan a folder or image, update it, see changed items.
 
