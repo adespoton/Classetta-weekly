@@ -158,6 +158,7 @@ class ExtendedIndex:
     volumes: Dict[str, VolumeExtras] = field(default_factory=dict)
     items: Dict[int, ItemExtras] = field(default_factory=dict)
     icons: Dict[str, IconRecord] = field(default_factory=dict)
+    serials: Dict[str, int] = field(default_factory=dict)
 
     def to_json(self) -> str:
         self.consolidate_icons()
@@ -173,6 +174,7 @@ class ExtendedIndex:
             "volumes": volumes,
             "items": {str(k): v.to_dict() for k, v in self.items.items()},
             "icons": {k: v.to_dict() for k, v in self.icons.items()},
+            "serials": {str(k): int(v) for k, v in self.serials.items()},
         }, indent=2)
 
     @classmethod
@@ -192,6 +194,8 @@ class ExtendedIndex:
                    for k, v in parsed.get("items", {}).items()},
             icons={k: IconRecord.from_dict(v)
                    for k, v in parsed.get("icons", {}).items()},
+            serials={int(k): int(v)
+                     for k, v in parsed.get("serials", {}).items()},
         )
 
     def has_icon(self, pair: str, vers: str = "") -> bool:

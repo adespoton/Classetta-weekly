@@ -2,6 +2,7 @@
 
 import mmap
 import os
+import struct
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -216,6 +217,23 @@ class CatalogDocument:
         self.label_templates: Dict[int, str] = {}
         self.label_copies: Dict[int, int] = {}
         self.serials: Dict[int, int] = {}
+        if extended is not None and extended.serials:
+            by_offset = ({ref.offset: index for index, ref in enumerate(records)}
+                         if records is not None else
+                         {item.offset: index for index, item in enumerate(items)})
+            self.serials = {
+                by_offset[int(offset)]: serial
+                for offset, serial in extended.serials.items()
+                if int(offset) in by_offset
+            }
+        elif self.format == 2 and not getattr(self, 'legacy_v2', True) and raw:
+            # 2.4.7 stores the next serial number as a u16 at 0x1D2.
+            next_serial = struct.unpack_from('>H', raw, 0x1D2)[0]
+            if next_serial > 1:
+                disks = [i for i, item in enumerate(items)
+                         if item.kind == 'disk']
+                if disks:
+                    self.serials[disks[0]] = next_serial - 1
         by_offset = ({ref.offset: index for index, ref in enumerate(records)}
                      if records is not None else
                      {item.offset: index for index, item in enumerate(items)})
@@ -380,6 +398,11 @@ class CatalogDocument:
                 if 0 <= index < len(self.items)
             }
             extended.volumes = self.volumes
+            extended.serials = {
+                self.items[index].offset: serial
+                for index, serial in self.serials.items()
+                if 0 <= index < len(self.items)
+            }
             extended.save(target, atomic=atomic)
             self.extended = extended
         elif atomic:
