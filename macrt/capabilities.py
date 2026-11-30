@@ -38,6 +38,13 @@ def inventory() -> dict:
             "Runner.run_until - monkeypatch for UC_HOOK_CODE/MEM_WRITE",
             "Runner.trace_traps - logs trap name and PC",
         ],
+        "apple_events": {
+            "dictionary_cli": "python -m macrt.ae_dictionary APP",
+            "dictionary_api": "macrt.ae_dictionary.dictionaries(path)",
+            "parse": "macrt.ae_dictionary.parse_aete(bytes)",
+            "probe": "macrt.ae_remote.installed_handlers(guest)",
+            "call": "macrt.ae_remote.call(guest, class, id, params)",
+        },
         "documents": ["docs/running-apps.md", "docs/toolbox.md"],
     }
 

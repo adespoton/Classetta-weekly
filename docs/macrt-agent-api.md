@@ -20,6 +20,27 @@ signature tables the 68K dispatcher uses. `g.mem` is the emulator memory;
 `g.ptr`/`g.handle` allocate and initialise buffers. No video output is
 needed.
 
+## Apple Events
+
+```sh
+python -m macrt.ae_dictionary App.bin    # suites, events, classes, enums as JSON
+```
+
+`macrt.ae_dictionary.parse_aete` reads an `aete` resource; `dictionaries(path)`
+returns all dictionaries in an application. `macrt.ae_remote` exposes the
+event codes an application has handlers for and calls them:
+
+```python
+from macrt.guest import Guest
+from macrt.ae_remote import call, installed_handlers
+
+g = Guest()
+print(installed_handlers(g))
+err, reply = call(g, "misc", "dosc", {"----": ("TEXT", b"hello")})
+```
+
+No script editor, GUI or mouse is involved.
+
 ## Inspect running applications programmatically
 
 Monkeypatch `macrt.m68k.runtime.Runner.run_until` to install Unicorn hooks

@@ -11,6 +11,8 @@ def test_inventory_lists_traps_and_guest_api():
     assert "IconDispatch" in data["dispatchers"]
     assert data["trap_count"] > 100
     assert "--dump-volume" in data["cli_flags"]
+    assert "call" in data["apple_events"]
+    assert "parse" in data["apple_events"]
 
 
 def test_guest_can_call_get_label(qapp):
