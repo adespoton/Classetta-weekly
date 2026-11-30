@@ -602,6 +602,14 @@ class CatalogDocument:
             return str(base / node.item.name)
         return ""
 
+    def label_nodes(self) -> List[Node]:
+        """Disks repeated by their assigned label copy counts."""
+        out: List[Node] = []
+        for node in self.disks:
+            copies = max(1, self.label_copies.get(node.index, 1))
+            out.extend([node] * copies)
+        return out
+
     def label_template_for(self, node: Node) -> str:
         return self.label_templates.get(node.index, "")
 

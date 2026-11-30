@@ -596,7 +596,8 @@ class MainWindow(QMainWindow):
     def sheet_layout(self) -> None:
         if self._document is None:
             return
-        dialog = SheetDialog(self._document.disks, self._template_store, self)
+        dialog = SheetDialog(self._document.label_nodes(),
+                             self._template_store, self)
         dialog.exec()
 
     def _append_scanned(self, scanned: CatalogDocument,

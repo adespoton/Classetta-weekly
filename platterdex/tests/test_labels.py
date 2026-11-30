@@ -85,6 +85,7 @@ def test_assignment_is_in_memory_only(document, tmp_path):
     assert document.label_template_for(disk) == "Floppy"
     assert document.label_copies[disk.index] == 3
     assert b"Floppy" not in document.raw
+    assert len(document.label_nodes()) == 3
 
 
 def test_sheet_layout_json_and_cells(tmp_path):

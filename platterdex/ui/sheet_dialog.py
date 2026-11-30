@@ -71,6 +71,10 @@ class SheetDialog(QDialog):
         outer.addWidget(buttons)
         outer.addWidget(self._message)
 
+    def _unique_disks(self):
+        """Copy counts repeat labels; file lists should not repeat rows."""
+        return list({id(node): node for node in self.disks}.values())
+
     def sheet_layout(self) -> SheetLayout:
         return SheetLayout(**{name: spin.value()
                               for name, spin in self._spins.items()})
@@ -86,7 +90,7 @@ class SheetDialog(QDialog):
         template = (LabelTemplate.load(template_path) if template_path
                     else LabelTemplate(self.template.currentText()))
         values = [values_for(node) for node in self.disks]
-        image = first_page_image(self.sheet_layout(), template, values, self.disks)
+        image = first_page_image(self.sheet_layout(), template, values, self._unique_disks())
         dialog = QDialog(self)
         dialog.setWindowTitle("Label sheet preview")
         label = QLabel(dialog)
@@ -130,5 +134,5 @@ class SheetDialog(QDialog):
         template = (LabelTemplate.load(template_path) if template_path
                     else LabelTemplate(self.template.currentText()))
         values = [values_for(node) for node in self.disks]
-        to_pdf(path, layout, template, values, self.disks)
+        to_pdf(path, layout, template, values, self._unique_disks())
         self._message.setText(f"Wrote {path}")

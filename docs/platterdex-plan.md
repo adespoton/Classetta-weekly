@@ -929,8 +929,9 @@ Exit: cross-disk duplicate report on `MacTech CD volumes 1-17.dtc`.
   fields render as "unavailable" on a label.
 - `labels/sheet.py` and `labels/print.py` impose labels on a page grid
   with start cell, margins, gaps and offsets; PDF export works.
-  Label→Sheet Layout exposes it. Copy counts are held in memory but
-  not yet applied to the sheet.
+  Label→Sheet Layout exposes it. `CatalogDocument.label_nodes()` repeats
+  disks by their assigned copy count, so the sheet, PDF and preview apply
+  those counts.
 - File-list template items hold a saved filter expression and columns;
   the designer adds them and PDF/label rendering includes their rows.
   `labels/preview.py` renders the first sheet in-app; PDF export remains
