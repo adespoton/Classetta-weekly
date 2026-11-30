@@ -134,6 +134,33 @@ class Xor:
 Expression = object
 
 
+COMBINERS = {"and": And, "or": Or, "xor": Xor}
+
+
+def expression_to_dict(expr: Expression) -> dict:
+    """Serialise a criteria tree for named/saved filters."""
+    if isinstance(expr, Criterion):
+        return {"type": "criterion", "field": expr.field, "op": expr.op,
+                "value": expr.value, "case_sensitive": expr.case_sensitive}
+    for name, cls in COMBINERS.items():
+        if isinstance(expr, cls):
+            return {"type": name,
+                    "terms": [expression_to_dict(t) for t in expr.terms]}
+    raise ValueError(f"cannot serialise {expr!r}")
+
+
+def expression_from_dict(data: dict) -> Expression:
+    """Rebuild a criteria tree from a saved filter."""
+    kind = data.get("type")
+    if kind == "criterion":
+        return Criterion(data.get("field", "name"), data.get("op", "contains"),
+                         data.get("value", ""), bool(data.get("case_sensitive")))
+    if kind in COMBINERS:
+        return COMBINERS[kind](
+            [expression_from_dict(term) for term in data.get("terms", [])])
+    raise ValueError(f"unknown filter term: {kind!r}")
+
+
 def _matches(expr: Expression, node: Node) -> Optional[bool]:
     method = getattr(expr, "matches", None)
     return method(node) if callable(method) else None

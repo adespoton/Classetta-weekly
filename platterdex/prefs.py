@@ -1,9 +1,9 @@
 """Application preferences (JSON, app-local)."""
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 from .scan.prefs import ScanPrefs
 
@@ -23,6 +23,7 @@ class Preferences:
     window_height: int = 700
     reopen_last: bool = False
     last_catalog: str = ""
+    saved_filters: Dict[str, dict] = field(default_factory=dict)
     scan: ScanPrefs = field(default_factory=ScanPrefs)
 
     def to_dict(self) -> dict:
@@ -33,8 +34,9 @@ class Preferences:
     @classmethod
     def from_dict(cls, data: dict) -> "Preferences":
         scan = ScanPrefs.from_dict(data.get("scan", {}))
+        names = {f.name for f in fields(cls)}
         known = {k: v for k, v in data.items() if k != "scan"}
-        prefs = cls(**{k: v for k, v in known.items() if k in cls.__dict__})
+        prefs = cls(**{k: v for k, v in known.items() if k in names})
         prefs.scan = scan
         return prefs
 
