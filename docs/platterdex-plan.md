@@ -254,6 +254,9 @@ Legacy compatibility (verified by running real apps in macrt, DISPLAY=:13.0):
   item fronts), and `write_dtc(..., legacy_v2=True)` preserves them and
   rebuilds edited records in the same layout. A parsed 2.0 catalog
   round-trips byte-for-byte, and an edited one still opens in 2.0.
+- macrt now implements `GetLabel` ($ABC9 / IconDispatch $50B), so DiskTracker
+  no longer reports it as an unimplemented trap. Default System 7 label
+  names and RGB colours are used.
   disk echo name at `+0x18` and embedded volume-item name are
   length-sensitive, so changing them without rebuilding the record
   boundaries also corrupts the volume. Header `0x270–0x27F` must be

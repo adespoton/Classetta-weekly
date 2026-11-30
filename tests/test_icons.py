@@ -480,3 +480,17 @@ def test_a_suite_without_a_1bit_sibling_keeps_no_alpha(qapp):
     assert icon is not None
     assert icon.mask is None
     assert icon.pixels.pixelColor(0, 0).alpha() == 255
+
+
+def test_get_label(g):
+    color = g.ptr(bytes(6))
+    string = g.ptr(bytes(32))
+    assert g("GetLabel", 1, color, string) == 0
+    assert g.mem.read(color, 6) == struct.pack(">3H", 22016, 11421, 1316)
+    name = g.mem.read(string, 32)
+    assert name[0] == 9 and name[1:10] == b"Project 2"
+    assert g("GetLabel", 7, color, string) == 0
+    assert g.mem.read(string, 32)[1:11].rstrip(b'\0') == b"Essential"
+    assert g("GetLabel", 0, color, string) == 0
+    assert g.mem.read(string, 32)[0] == 0
+    assert g("GetLabel", 8, color, string) == -50

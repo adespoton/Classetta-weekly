@@ -25,6 +25,22 @@ from .glue_quickdraw import _set_rgn
 paramErr = -50
 noSuchIconErr = -2582
 
+# Finder's default labels (Technote TB 535): 0 is "none", 1..7 are the
+# real labels in reverse order. Colours are 16-bit RGB, the System 7
+# Labels control panel defaults (TIL TA46445).
+LABEL_NAMES = ("", "Project 2", "Project 1", "Personal", "Cool",
+               "Work", "Hot", "Essential")
+LABEL_COLORS = (
+    (0, 0, 0),
+    (22016, 11421, 1316),    # Project 2
+    (0, 25775, 4528),        # Project 1
+    (0, 0, 54272),           # Personal
+    (577, 43860, 60159),     # Cool
+    (62167, 2134, 34028),    # Work / In Progress
+    (56683, 2242, 1698),     # Hot
+    (65535, 25738, 652),     # Essential
+)
+
 
 def _data(t, h: int) -> bytes | None:
     """What a handle holds, loading it if it's a resource that isn't in
@@ -264,6 +280,17 @@ def SetSuiteLabel(t, suite, label):
 @trap
 def GetSuiteLabel(t, suite):
     return t.mem.r16(t.system.heap_of(suite).deref(suite)) if _suite(t, suite) is not None else 0
+
+
+@trap
+def GetLabel(t, labelNumber, labelColor, labelString):
+    """GetLabel(labelNumber, VAR labelColor, VAR labelString): OSErr."""
+    if not 0 <= labelNumber <= 7:
+        return paramErr
+    t.mem.write(labelColor, struct.pack('>3H', *LABEL_COLORS[labelNumber]))
+    name = LABEL_NAMES[labelNumber].encode('mac_roman')
+    t.mem.write(labelString, bytes([len(name)]) + name.ljust(31, b'\0'))
+    return noErr
 
 
 @trap
