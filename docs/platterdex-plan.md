@@ -933,7 +933,8 @@ Exit: cross-disk duplicate report on `MacTech CD volumes 1-17.dtc`.
   not yet applied to the sheet.
 - File-list template items hold a saved filter expression and columns;
   the designer adds them and PDF/label rendering includes their rows.
-  Still to do: in-app print preview (PDF export covers the print path).
+  `labels/preview.py` renders the first sheet in-app; PDF export remains
+  the print path.
 
 Exit: design a floppy label, assign it to disks, print a sheet.
 

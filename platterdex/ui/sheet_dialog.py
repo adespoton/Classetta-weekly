@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QLabel,
     QSpinBox,
+    QScrollArea,
     QVBoxLayout,
 )
 
@@ -59,6 +60,9 @@ class SheetDialog(QDialog):
         self._export_json = buttons.addButton(
             "Export JSON…", QDialogButtonBox.ButtonRole.ActionRole)
         self._export_json.clicked.connect(self.export_json)
+        self._preview = buttons.addButton(
+            "Preview…", QDialogButtonBox.ButtonRole.ActionRole)
+        self._preview.clicked.connect(self.show_preview)
         buttons.addButton(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
 
@@ -70,6 +74,28 @@ class SheetDialog(QDialog):
     def sheet_layout(self) -> SheetLayout:
         return SheetLayout(**{name: spin.value()
                               for name, spin in self._spins.items()})
+
+    def show_preview(self) -> None:
+        from PyQt6.QtGui import QPixmap
+        from ..labels.preview import first_page_image
+        from ..labels.template import LabelTemplate
+
+        template_path = next((p for p in self.store.paths()
+                              if LabelTemplate.load(p).name == self.template.currentText()),
+                             None)
+        template = (LabelTemplate.load(template_path) if template_path
+                    else LabelTemplate(self.template.currentText()))
+        values = [values_for(node) for node in self.disks]
+        image = first_page_image(self.sheet_layout(), template, values, self.disks)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Label sheet preview")
+        label = QLabel(dialog)
+        label.setPixmap(QPixmap.fromImage(image))
+        area = QScrollArea(dialog)
+        area.setWidget(label)
+        area.setWidgetResizable(True)
+        dialog.resize(700, 900)
+        dialog.exec()
 
     def export_json(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
