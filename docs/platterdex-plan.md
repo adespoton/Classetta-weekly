@@ -847,6 +847,11 @@ Label  Assign Template, Number of Copies, Add/Remove Label List,
        Tweak Position, Preview, Print Labels, Template Editor
 ```
 
+Host integration for the Finder-dependent commands: Launch uses macrt
+for classic Mac artifacts and the host opener otherwise; Show in Finder
+becomes Show in File Manager (`platterdex/host.py`); Page Setup and Print
+use `QtPrintSupport` (`platterdex/ui/print_support.py`).
+
 This is a large surface. Phase it: the catalog browser and search come
 first; labels are a self-contained second product surface.
 

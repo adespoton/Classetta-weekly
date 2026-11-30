@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QPixmap
+from PyQt6.QtPrintSupport import QPrinter
 from PyQt6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -80,6 +81,10 @@ UNAVAILABLE = ("Disk label", "Label template")
 SHORTCUTS = {
     "open_item_action": "Primary+Return",
     "up_action": "Alt+Up",
+    "launch_action": "Primary+Alt+Return",
+    "show_in_manager_action": "Primary+Shift+M",
+    "page_setup_action": "Primary+Alt+P",
+    "print_action": "Primary+P",
     "open_action": "Primary+O",
     "new_window_action": "Primary+N",
     "close_action": "Primary+W",
@@ -168,6 +173,15 @@ class MainWindow(QMainWindow):
         self._open_item_action.triggered.connect(self.open_current)
         self._up_action = QAction("Up", self)
         self._up_action.triggered.connect(self.go_up)
+        self._launch_action = QAction("&Launch", self)
+        self._launch_action.triggered.connect(self.launch_selected)
+        self._show_in_manager_action = QAction("Show in &File Manager", self)
+        self._show_in_manager_action.triggered.connect(self.show_selected_in_manager)
+        self._printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        self._page_setup_action = QAction("Page &Setup…", self)
+        self._page_setup_action.triggered.connect(self.page_setup)
+        self._print_action = QAction("&Print…", self)
+        self._print_action.triggered.connect(self.print_catalog)
         self._breadcrumb = QToolButton(self)
         self._breadcrumb.setText("All Disks")
         self._breadcrumb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -314,6 +328,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self._save_as_action)
         file_menu.addAction(self._revert_action)
         file_menu.addAction(self._export_action)
+        file_menu.addAction(self._page_setup_action)
+        file_menu.addAction(self._print_action)
         file_menu.addSeparator()
         file_menu.addAction(self._quit_action)
         edit_menu = menubar.addMenu("&Edit")
@@ -327,6 +343,11 @@ class MainWindow(QMainWindow):
         label_menu.addAction(self._assign_action)
         label_menu.addAction(self._design_action)
         label_menu.addAction(self._sheet_action)
+        item_menu = menubar.addMenu("&Item")
+        item_menu.addAction(self._open_item_action)
+        item_menu.addAction(self._launch_action)
+        item_menu.addAction(self._show_in_manager_action)
+        item_menu.addAction(self._edit_note_action)
         view_menu = menubar.addMenu("&View")
         view_menu.addAction(self._tree_view_action)
         view_menu.addAction(self._column_view_action)
@@ -1051,6 +1072,8 @@ class MainWindow(QMainWindow):
                        self._sheet_action, self._update_action,
                        self._serial_action, self._locate_action,
                        self._edit_note_action, self._notes_window_action,
+                       self._launch_action, self._show_in_manager_action,
+                       self._page_setup_action, self._print_action,
                        self._compare_action, self._expand_action):
             action.setEnabled(True)
         self._update_undo_action()
@@ -1353,3 +1376,47 @@ class MainWindow(QMainWindow):
     def refresh_preferences(self) -> None:
         self._preferences = Preferences.load()
         self._setup_watcher()
+
+    def _selected_node(self):
+        indexes = self.tree.selectionModel().selectedRows()
+        return self._model.node_at(indexes[0]) if indexes else None
+
+    def launch_selected(self) -> None:
+        from ..host import launch
+        from ..scan.identity import source_path
+
+        node = self._selected_node()
+        if node is None or self._document is None:
+            return
+        path = source_path(self._document, node.index)
+        if path is None or not launch(path):
+            self.statusBar().showMessage("Cannot launch this item")
+
+    def show_selected_in_manager(self) -> None:
+        from ..host import show_in_file_manager
+        from ..scan.identity import source_path
+
+        node = self._selected_node()
+        if node is None or self._document is None:
+            return
+        path = source_path(self._document, node.index)
+        if path is None or not show_in_file_manager(path):
+            self.statusBar().showMessage("No source path to reveal")
+
+    def page_setup(self) -> None:
+        from .print_support import page_setup
+
+        if page_setup(self._printer, self):
+            self.statusBar().showMessage("Page setup updated")
+
+    def print_catalog(self) -> None:
+        from .print_support import print_catalog
+        from ..export.text import COLUMNS
+
+        nodes = [self._model.node_at(i)
+                 for i in self.tree.selectionModel().selectedRows()]
+        nodes = [n for n in nodes if n is not None]
+        if not nodes and self._document is not None:
+            nodes = list(self._document.iter_nodes())
+        if print_catalog(self._printer, nodes, COLUMNS, self.windowTitle()):
+            self.statusBar().showMessage(f"Printed {len(nodes)} item(s)")
