@@ -1,0 +1,79 @@
+"""Machine-readable inventory of Platterdex features.
+
+Run ``python -m platterdex.capabilities`` to print JSON. An automation
+agent can use the listed action names with ``findChild(QAction, name)``
+and ``trigger()``, and the listed model APIs without any UI at all.
+"""
+
+from __future__ import annotations
+
+import json
+
+from .model.search import AVAILABLE_FIELDS, UNAVAILABLE_FIELDS
+from .ui.find_dialog import OPS, SCOPES
+
+
+def inventory() -> dict:
+    """Return every discoverable feature and its programmatic name."""
+    return {
+        "ui_actions": {
+            "open": "open_action",
+            "save": "save_action",
+            "save_as": "save_as_action",
+            "revert": "revert_action",
+            "find": "find_action",
+            "duplicates": "duplicates_action",
+            "serial": "serial_action",
+            "update": "update_action",
+            "locate": "locate_action",
+            "compare": "compare_action",
+            "expand": "expand_action",
+            "scan_folder": "scan_folder_action",
+            "scan_image": "scan_image_action",
+            "batch": "batch_action",
+            "export": "export_action",
+            "undo": "undo_action",
+            "preferences": "preferences_action",
+            "new_window": "new_window_action",
+            "tree_view": "tree_view_action",
+            "column_view": "column_view_action",
+            "hidden": "hidden_action",
+            "info": "info_action",
+            "disk_map": "disk_map_action",
+        },
+        "search_fields": sorted(AVAILABLE_FIELDS),
+        "unavailable_fields": sorted(UNAVAILABLE_FIELDS),
+        "search_operators": list(OPS),
+        "search_scopes": [key for key, _ in SCOPES],
+        "export_formats": ["text", "csv", "xml", "json"],
+        "catalog_formats": [1, 2],
+        "extended_format": ".dtx",
+        "model_api": [
+            "CatalogDocument.load(path)",
+            "CatalogDocument.from_scan(items)",
+            "document.save(path=None, fmt=None, atomic=False)",
+            "document.rebuild_tree()",
+            "document.iter_nodes()",
+            "search(document, expression, mode, selected)",
+            "expression_to_dict(expr) / expression_from_dict(dict)",
+            "assign_serials(document, disks=None, start=1)",
+            "apply_changes(document, changes)",
+            "compare_content(document, root)",
+            "expand_archives(document, root)",
+        ],
+        "filter_expression": {
+            "criterion": {"type": "criterion", "field": "name",
+                          "op": "contains", "value": "",
+                          "case_sensitive": False},
+            "groups": ["and", "or", "xor"],
+            "saved_in": "Preferences.saved_filters",
+        },
+    }
+
+
+def main() -> None:
+    print(json.dumps(inventory(), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

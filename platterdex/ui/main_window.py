@@ -275,9 +275,20 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._active_workers = []
 
+        self._name_actions()
         self.statusBar().showMessage("No catalog open")
         if path is not None:
             self.open(path)
+
+    def _name_actions(self) -> None:
+        """Give every QAction a stable objectName for automation.
+
+        Agents can then call ``findChild(QAction, name).trigger()`` without
+        locating menus or coordinates.
+        """
+        for name, value in vars(self).items():
+            if isinstance(value, QAction) and not value.objectName():
+                value.setObjectName(name.lstrip('_'))
 
     def name_column_width(self) -> int:
         """Default Name width: 32 'n' characters plus cell padding."""

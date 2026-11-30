@@ -1,0 +1,29 @@
+"""Features are discoverable without GUI interaction."""
+
+import pytest
+
+from platterdex.capabilities import inventory
+
+
+def test_inventory_lists_every_surface():
+    data = inventory()
+    assert {"ui_actions", "search_fields", "search_operators",
+            "search_scopes", "export_formats", "catalog_formats",
+            "model_api", "filter_expression"} <= data.keys()
+    assert set(data["filter_expression"]["groups"]) == {"and", "or", "xor"}
+    assert "contains" in data["search_operators"]
+    assert "all" in data["search_scopes"]
+
+
+def test_actions_have_stable_object_names():
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import QApplication
+    from platterdex.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    for name in inventory()["ui_actions"].values():
+        action = window.findChild(QAction, name)
+        assert action is not None, name
+    window.close()
