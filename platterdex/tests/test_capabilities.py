@@ -25,6 +25,11 @@ def test_primary_modifier_follows_platform(monkeypatch):
     assert resolve_shortcut("Primary+S") == "Meta+S"
     monkeypatch.setattr("sys.platform", "linux")
     assert resolve_shortcut("Primary+S") == "Ctrl+S"
+    monkeypatch.setattr("sys.platform", "win32")
+    assert resolve_shortcut("Primary+S") == "Ctrl+S"
+    data = inventory()
+    assert data["default_primary_modifier"] == "Ctrl"
+    assert data["platform_primary_modifiers"] == {"darwin": "Meta"}
 
 
 def test_actions_have_stable_object_names():

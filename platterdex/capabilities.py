@@ -13,7 +13,7 @@ from PyQt6.QtGui import QKeySequence
 
 from .model.search import AVAILABLE_FIELDS, UNAVAILABLE_FIELDS
 from .ui.find_dialog import OPS, SCOPES
-from .ui.main_window import SHORTCUTS, resolve_shortcut
+from .ui.main_window import PLATFORM_PRIMARY, SHORTCUTS, resolve_shortcut
 
 
 def inventory() -> dict:
@@ -47,6 +47,8 @@ def inventory() -> dict:
             "edit_note": "edit_note_action",
             "notes_window": "notes_window_action",
         },
+        "platform_primary_modifiers": dict(PLATFORM_PRIMARY),
+        "default_primary_modifier": "Ctrl",
         "keyboard_shortcuts": {
             name: QKeySequence(resolve_shortcut(sequence)).toString()
             for name, sequence in SHORTCUTS.items()

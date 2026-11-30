@@ -112,10 +112,16 @@ SHORTCUTS = {
 }
 
 
-# Apple HIG: the command (⌘) key is the primary modifier on macOS, Control
-# elsewhere. "Primary" in SHORTCUTS resolves to the platform's key.
+# Apple HIG: the command (⌘) key is the primary modifier on macOS. Every
+# other platform (Windows, Linux, ...) uses Control by default. Add new
+# exceptions here as they are needed.
+PLATFORM_PRIMARY = {
+    "darwin": "Meta",
+}
+
+
 def resolve_shortcut(shortcut: str) -> str:
-    primary = "Meta" if sys.platform == "darwin" else "Ctrl"
+    primary = PLATFORM_PRIMARY.get(sys.platform, "Ctrl")
     return shortcut.replace("Primary", primary)
 BACKUP_LIMIT = 20  # on-disk snapshots kept for the Undo command
 

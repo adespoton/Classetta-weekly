@@ -985,9 +985,10 @@ Exit: scan a folder or image, update it, see changed items.
   are wired.
 - Keyboard audit: every command has a shortcut in the `SHORTCUTS` table,
   exposed by the capabilities inventory and checked by a test. Shortcuts
-  use a `Primary` token resolved to ⌘ on macOS and Ctrl elsewhere, per the
-  Apple HIG; Cmd+H is left to Hide Application. Still to do: accessibility
-  and high-DPI polish.
+  use a `Primary` token resolved through `PLATFORM_PRIMARY`: ⌘ on macOS,
+  Ctrl by default (Windows, Linux, ...), with room for more exceptions.
+  Cmd+H is left to Hide Application. Still to do: accessibility and
+  high-DPI polish.
 
 Exit: feature parity checklist in section 9 passes.
 
