@@ -1080,7 +1080,9 @@ A feature is done when the manual's workflow works end to end:
   directory tree is held by mmap rather than RAM. Every later change is
   written through; Save is unnecessary and disabled for `.dtx` windows.
   The previous version rotates into a numbered backup (up to 20) and
-  Edit→Undo Change restores it. Implemented in `MainWindow._persist`,
+  Edit→Undo Change restores it. Backups live in a per-session temp
+  directory and are deleted on quit; stale `*.bakN` files beside an
+  index are removed when it is opened. Implemented in `MainWindow._persist`,
   `undo_change`, and `CatalogItemModel.document_modified`. All index
   writes go through a temporary file plus `os.replace`, so an interrupted
   scan or failed save leaves the previous index intact; a cancelled scan

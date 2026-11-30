@@ -10,7 +10,9 @@ from ..labels.store import TemplateStore
 from disktracker import Item, write_dtc
 
 from PyQt6.QtCore import QEventLoop, QModelIndex, Qt
+import hashlib
 import sys
+import tempfile
 
 from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QPixmap
 from PyQt6.QtWidgets import (
@@ -232,6 +234,13 @@ class MainWindow(QMainWindow):
         self._duplicates_action.setEnabled(False)
         self._duplicates_action.triggered.connect(self.find_duplicates)
         self._preferences = Preferences.load()
+        # Undo snapshots live in a session temp directory and are removed
+        # when the application quits; they never linger beside an index.
+        self._backup_dir = Path(tempfile.mkdtemp(prefix="platterdex-backups-"))
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._cleanup_backups)
         self._template_store = TemplateStore(
             Path.home() / ".local" / "share" / "platterdex" / "labels")
         self._export_action = QAction("&Export…", self)
@@ -442,9 +451,20 @@ class MainWindow(QMainWindow):
             return None
         return Path(self._document.path)
 
-    @staticmethod
-    def _backup_path(path, number: int) -> Path:
-        return Path(f"{path}.bak{number}")
+    def _backup_path(self, path, number: int) -> Path:
+        key = hashlib.sha1(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
+        return self._backup_dir / f"{key}.bak{number}"
+
+    def _cleanup_backups(self) -> None:
+        if self._backup_dir.exists():
+            shutil.rmtree(self._backup_dir, ignore_errors=True)
+
+    def _discard_stale_backups(self, path) -> None:
+        """Remove backups left beside an index by older versions."""
+        for number in range(1, BACKUP_LIMIT + 1):
+            stale = Path(f"{path}.bak{number}")
+            if stale.exists():
+                stale.unlink()
 
     def _rotate_backups(self, path) -> None:
         """Keep the last BACKUP_LIMIT versions of an index on disk."""
@@ -1115,6 +1135,7 @@ class MainWindow(QMainWindow):
             (f" with {count} indexed archive item(s)" if count else ""))
 
     def open(self, path: str | Path) -> None:
+        self._discard_stale_backups(path)
         document = CatalogDocument.load(path)
         self._document = document
         auto_save = Path(path).suffix.lower() == ".dtx"

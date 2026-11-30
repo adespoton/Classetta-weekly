@@ -212,3 +212,22 @@ def test_plain_dtc_keeps_manual_save(tmp_path):
     assert not window._auto_save
     assert window._save_action.isEnabled()
     window.close()
+
+
+def test_backups_are_session_local_and_stale_ones_removed(index_path):
+    window = MainWindow(index_path)
+    stale = Path(f"{index_path}.bak1")
+    stale.write_bytes(b"old session backup")
+    window.open(index_path)
+    assert not stale.exists()
+    extra = window._document.extras[1]
+    extra.kind_override = "Changed"
+    window._document.dirty_extended = True
+    assert window._persist()
+    backup = window._backup_path(index_path, 1)
+    assert backup.exists()
+    assert backup.parent != index_path.parent
+    directory = backup.parent
+    window._cleanup_backups()
+    assert not directory.exists()
+    window.close()
