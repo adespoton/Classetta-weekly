@@ -912,8 +912,10 @@ catalogs; resource-fork criteria are reported as unavailable.
   set (default name + size) with M2 pre-filters and scopes.
 - Find Duplicates dialog with selectable criteria, grouped report and
   double-click reveal is wired.
-- Still to do: archive-internal duplicates (no archive contents in this
-  corpus) and result export.
+- Archive-internal duplicates: the `archive` field returns the nearest
+  indexed archive ancestor; duplicate groups can be keyed by it and their
+  report shows `archive: path` locations. `export_duplicates` writes CSV
+  or text.
 
 Exit: cross-disk duplicate report on `MacTech CD volumes 1-17.dtc`.
 

@@ -6,11 +6,13 @@ so the UI can tell the user that a query could not be answered.
 """
 
 import re
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
 from ..finder import label_name
 from ..kinds import kind_for
+from ..scan.identity import NESTED_SUFFIXES
 from .catalog import CatalogDocument, Node, subtree_size
 
 UNAVAILABLE = object()
@@ -20,6 +22,7 @@ AVAILABLE_FIELDS = frozenset({
     "name", "size", "kind", "type", "creator", "created", "modified",
     "depth", "items", "descendants", "attribute", "parent name",
     "ancestor name", "label", "item note", "version", "finder comment",
+    "archive",
 })
 
 # Manual criteria whose data lives in a resource fork or in undecoded
@@ -213,6 +216,15 @@ def _value(node: Node, field: str) -> object:
         return "file"
     if field == "parent name":
         return node.parent.item.name if node.parent else UNAVAILABLE
+    if field == "archive":
+        parent = node.parent
+        while parent is not None:
+            item = parent.item
+            if (item.kind == "file"
+                    and Path(item.name).suffix.lower() in NESTED_SUFFIXES):
+                return item.name
+            parent = parent.parent
+        return None
     if field == "ancestor name":
         names = []
         parent = node.parent
