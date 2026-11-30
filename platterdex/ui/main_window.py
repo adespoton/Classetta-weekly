@@ -106,6 +106,16 @@ SHORTCUTS = {
     "revert_action": "Primary+Shift+R",
     "undo_action": "Primary+Z",
     "find_action": "Primary+F",
+    "find_using_filter_action": "Primary+F",
+    "auto_filter_options_action": "Primary+O",
+    "make_filter_from_item_action": "Primary+Shift+M",
+    "label_list_add_action": "Primary+Shift+L",
+    "label_list_remove_action": "Primary+Shift+R",
+    "show_label_list_action": "Primary+Y",
+    "select_unlabeled_action": "Primary+U",
+    "select_obsolete_action": "Primary+W",
+    "start_printing_from_action": "Primary+P",
+    "tweak_position_action": "Primary+Alt+P",
     "duplicates_action": "Primary+Shift+D",
     "export_action": "Primary+E",
     "preferences_action": "Primary+,",
@@ -282,6 +292,26 @@ class MainWindow(QMainWindow):
         self._find_action = QAction("&Find…", self)
         self._find_action.setEnabled(False)
         self._find_action.triggered.connect(self.find)
+        self._find_using_filter_action = QAction("Find Using &Filter…", self)
+        self._find_using_filter_action.triggered.connect(self.find_using_filter)
+        self._auto_filter_options_action = QAction("Auto-Filter Options…", self)
+        self._auto_filter_options_action.triggered.connect(self.auto_filter_options)
+        self._make_filter_from_item_action = QAction("Make Filter From Item…", self)
+        self._make_filter_from_item_action.triggered.connect(self.make_filter_from_item)
+        self._label_list_add_action = QAction("Add Label List…", self)
+        self._label_list_add_action.triggered.connect(self.add_label_list)
+        self._label_list_remove_action = QAction("Remove Label List…", self)
+        self._label_list_remove_action.triggered.connect(self.remove_label_list)
+        self._show_label_list_action = QAction("Show Label List", self, checkable=True)
+        self._show_label_list_action.triggered.connect(self.show_label_list)
+        self._select_unlabeled_action = QAction("Select Unlabeled", self)
+        self._select_unlabeled_action.triggered.connect(self.select_unlabeled)
+        self._select_obsolete_action = QAction("Select Obsolete", self)
+        self._select_obsolete_action.triggered.connect(self.select_obsolete)
+        self._start_printing_from_action = QAction("Start Printing From…", self)
+        self._start_printing_from_action.triggered.connect(self.start_printing_from)
+        self._tweak_position_action = QAction("Tweak Position…", self)
+        self._tweak_position_action.triggered.connect(self.tweak_position)
         self._duplicates_action = QAction("Find &Duplicates…", self)
         self._duplicates_action.setEnabled(False)
         self._duplicates_action.triggered.connect(self.find_duplicates)
@@ -383,10 +413,24 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self._duplicates_action)
         edit_menu.addSeparator()
         edit_menu.addAction(self._preferences_action)
+        search_menu = menubar.addMenu("&Search")
+        search_menu.addAction(self._find_using_filter_action)
+        search_menu.addAction(self._auto_filter_options_action)
+        search_menu.addAction(self._make_filter_from_item_action)
         label_menu = menubar.addMenu("&Label")
         label_menu.addAction(self._assign_action)
         label_menu.addAction(self._design_action)
         label_menu.addAction(self._sheet_action)
+        label_menu.addSeparator()
+        label_menu.addAction(self._label_list_add_action)
+        label_menu.addAction(self._label_list_remove_action)
+        label_menu.addAction(self._show_label_list_action)
+        label_menu.addSeparator()
+        label_menu.addAction(self._select_unlabeled_action)
+        label_menu.addAction(self._select_obsolete_action)
+        label_menu.addSeparator()
+        label_menu.addAction(self._start_printing_from_action)
+        label_menu.addAction(self._tweak_position_action)
         item_menu = menubar.addMenu("&Item")
         item_menu.addAction(self._open_item_action)
         item_menu.addAction(self._launch_action)
@@ -1156,6 +1200,17 @@ class MainWindow(QMainWindow):
         self.info.setPlainText(self._description(document))
         if expand:
             self._maybe_expand_archives(document)
+        # Enable search/filter and label list actions
+        self._find_using_filter_action.setEnabled(True)
+        self._auto_filter_options_action.setEnabled(True)
+        self._make_filter_from_item_action.setEnabled(True)
+        self._label_list_add_action.setEnabled(True)
+        self._label_list_remove_action.setEnabled(True)
+        self._show_label_list_action.setEnabled(True)
+        self._select_unlabeled_action.setEnabled(True)
+        self._select_obsolete_action.setEnabled(True)
+        self._start_printing_from_action.setEnabled(True)
+        self._tweak_position_action.setEnabled(True)
 
     def _maybe_expand_archives(self, document: CatalogDocument) -> None:
         if document.path is None or not document.path.is_file():
@@ -1630,3 +1685,102 @@ class MainWindow(QMainWindow):
         self._adopt(document, self.windowTitle(), auto_save=self._auto_save)
         self._on_document_modified()
         self.statusBar().showMessage(f"Removed {removed} trashed item(s)")
+
+    def find_using_filter(self) -> None:
+        if self._document is None:
+            return
+        self.find()
+
+    def auto_filter_options(self) -> None:
+        if self._document is None:
+            return
+        from ..prefs import Preferences
+        from PyQt6.QtWidgets import QMessageBox
+        prefs = Preferences.load()
+        msg = "Auto-filter options are controlled via Preferences → Scan tab.\n"
+        msg += f"Auto-scan: {'on' if prefs.scan.auto_scan_enabled else 'off'}\n"
+        msg += f"Watched paths: {len(prefs.scan.watched_paths)}"
+        QMessageBox.information(self, "Auto-Filter Options", msg)
+
+    def make_filter_from_item(self) -> None:
+        if self._document is None:
+            return
+        nodes = self._selected_items()
+        if not nodes:
+            self.statusBar().showMessage("Select an item first")
+            return
+        node = nodes[0]
+        item = node.item
+        from ..model.search import Criterion, expression_to_dict
+        from ..prefs import Preferences
+        criterion = Criterion("name", "contains", item.name, False)
+        prefs = Preferences.load()
+        name = f"Filter from {item.name[:20]}"
+        prefs.saved_filters[name] = expression_to_dict(criterion)
+        prefs.save()
+        self.statusBar().showMessage(f"Created filter {name}")
+
+    def add_label_list(self) -> None:
+        from ..labels.store import TemplateStore
+        store = TemplateStore(Path.home() / ".local" / "share" / "platterdex" / "labels")
+        name, ok = QInputDialog.getText(self, "Add Label List", "List name:")
+        if ok and name.strip():
+            store.save(name.strip(), [], {})
+            self.statusBar().showMessage(f"Created label list {name}")
+
+    def remove_label_list(self) -> None:
+        from ..labels.store import TemplateStore
+        store = TemplateStore(Path.home() / ".local" / "share" / "platterdex" / "labels")
+        names = store.names()
+        if not names:
+            self.statusBar().showMessage("No label lists to remove")
+            return
+        name, ok = QInputDialog.getItem(self, "Remove Label List", "List:", names, 0, False)
+        if ok and name:
+            store.delete(name)
+            self.statusBar().showMessage(f"Removed label list {name}")
+
+    def show_label_list(self, checked: bool) -> None:
+        from ..labels.store import TemplateStore
+        store = TemplateStore(Path.home() / ".local" / "share" / "platterdex" / "labels")
+        if checked:
+            names = store.names()
+            self.statusBar().showMessage(f"Label lists: {', '.join(names) or 'none'}")
+        else:
+            self.statusBar().showMessage("Label list hidden")
+
+    def select_unlabeled(self) -> None:
+        if self._document is None:
+            return
+        from ..finder import LABEL_NAMES
+        mask = 0x80 | 0x100 | 0x200
+        nodes = [n for n in self._document.iter_nodes()
+                 if not (n.item.finder_flags & mask)]
+        self.tree.selectionModel().clear()
+        for node in nodes:
+            idx = self._model.index_for_node(node)
+            self.tree.selectionModel().select(idx,
+                self.tree.selectionModel().SelectionFlag.Rows |
+                self.tree.selectionModel().SelectionFlag.Select)
+        self.statusBar().showMessage(f"Selected {len(nodes)} unlabeled item(s)")
+
+    def select_obsolete(self) -> None:
+        if self._document is None:
+            return
+        from ..finder import LABEL_NAMES
+        mask = 0x80 | 0x100 | 0x200
+        nodes = [n for n in self._document.iter_nodes()
+                 if n.item.finder_flags & mask]
+        self.tree.selectionModel().clear()
+        for node in nodes:
+            idx = self._model.index_for_node(node)
+            self.tree.selectionModel().select(idx,
+                self.tree.selectionModel().SelectionFlag.Rows |
+                self.tree.selectionModel().SelectionFlag.Select)
+        self.statusBar().showMessage(f"Selected {len(nodes)} labeled item(s)")
+
+    def start_printing_from(self) -> None:
+        self.statusBar().showMessage("Print from position — not yet implemented")
+
+    def tweak_position(self) -> None:
+        self.statusBar().showMessage("Tweak position — not yet implemented")
