@@ -81,6 +81,11 @@ UNAVAILABLE = ("Disk label", "Label template")
 SHORTCUTS = {
     "open_item_action": "Primary+Return",
     "up_action": "Alt+Up",
+    "cut_action": "Primary+X",
+    "copy_action": "Primary+C",
+    "paste_action": "Primary+V",
+    "clear_action": "Delete",
+    "select_all_action": "Primary+A",
     "launch_action": "Primary+Alt+Return",
     "show_in_manager_action": "Primary+Shift+M",
     "page_setup_action": "Primary+Alt+P",
@@ -173,6 +178,17 @@ class MainWindow(QMainWindow):
         self._open_item_action.triggered.connect(self.open_current)
         self._up_action = QAction("Up", self)
         self._up_action.triggered.connect(self.go_up)
+        self._cut_action = QAction("Cu&t", self)
+        self._cut_action.triggered.connect(self.cut_selected)
+        self._copy_action = QAction("&Copy", self)
+        self._copy_action.triggered.connect(self.copy_selected)
+        self._paste_action = QAction("&Paste", self)
+        self._paste_action.triggered.connect(self.paste_items)
+        self._clear_action = QAction("C&lear", self)
+        self._clear_action.triggered.connect(self.clear_selected)
+        self._select_all_action = QAction("Select &All", self)
+        self._select_all_action.triggered.connect(self.tree.selectAll)
+        self._clipboard = []
         self._launch_action = QAction("&Launch", self)
         self._launch_action.triggered.connect(self.launch_selected)
         self._show_in_manager_action = QAction("Show in &File Manager", self)
@@ -334,6 +350,12 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self._quit_action)
         edit_menu = menubar.addMenu("&Edit")
         edit_menu.addAction(self._undo_action)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self._cut_action)
+        edit_menu.addAction(self._copy_action)
+        edit_menu.addAction(self._paste_action)
+        edit_menu.addAction(self._clear_action)
+        edit_menu.addAction(self._select_all_action)
         edit_menu.addSeparator()
         edit_menu.addAction(self._find_action)
         edit_menu.addAction(self._duplicates_action)
@@ -1072,6 +1094,9 @@ class MainWindow(QMainWindow):
                        self._sheet_action, self._update_action,
                        self._serial_action, self._locate_action,
                        self._edit_note_action, self._notes_window_action,
+                       self._cut_action, self._copy_action,
+                       self._paste_action, self._clear_action,
+                       self._select_all_action,
                        self._launch_action, self._show_in_manager_action,
                        self._page_setup_action, self._print_action,
                        self._compare_action, self._expand_action):
@@ -1420,3 +1445,53 @@ class MainWindow(QMainWindow):
             nodes = list(self._document.iter_nodes())
         if print_catalog(self._printer, nodes, COLUMNS, self.windowTitle()):
             self.statusBar().showMessage(f"Printed {len(nodes)} item(s)")
+
+    def _selected_items(self):
+        nodes = [self._model.node_at(i)
+                 for i in self.tree.selectionModel().selectedRows()]
+        return [node for node in nodes if node is not None]
+
+    def copy_selected(self) -> None:
+        import dataclasses
+        self._clipboard = [
+            (dataclasses.replace(node.item, raw=b"", offset=0, end=0),
+             dict(vars(self._document.extras[node.index]))
+             if node.index in self._document.extras else None)
+            for node in self._selected_items()
+        ]
+        self._paste_action.setEnabled(bool(self._clipboard))
+        self.statusBar().showMessage(f"Copied {len(self._clipboard)} item(s)")
+
+    def cut_selected(self) -> None:
+        self.copy_selected()
+        for node in self._selected_items():
+            self._document.items[node.index].deleted = True
+        self._model.set_document(self._document)
+        self._on_document_modified()
+
+    def clear_selected(self) -> None:
+        for node in self._selected_items():
+            self._document.items[node.index].deleted = True
+        self._model.set_document(self._document)
+        self._on_document_modified()
+
+    def paste_items(self) -> None:
+        if not self._clipboard or self._document is None:
+            return
+        from ..indexfmt import ItemExtras
+        from ..model.catalog import CatalogDocument
+        items = list(self._document.items) + [item for item, _ in self._clipboard]
+        extras = {index: value for index, value in self._document.extras.items()}
+        offset = len(self._document.items)
+        for _, saved in self._clipboard:
+            if saved is not None:
+                extras[offset] = ItemExtras(**{
+                    key: value for key, value in saved.items()
+                    if key in ItemExtras.__dataclass_fields__
+                })
+            offset += 1
+        document = CatalogDocument.from_scan(items, extras=extras,
+                                             path=self._document.path)
+        self._adopt(document, self.windowTitle(), auto_save=self._auto_save)
+        self._on_document_modified()
+        self.statusBar().showMessage(f"Pasted {len(self._clipboard)} item(s)")

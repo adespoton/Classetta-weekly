@@ -847,6 +847,9 @@ Label  Assign Template, Number of Copies, Add/Remove Label List,
        Tweak Position, Preview, Print Labels, Template Editor
 ```
 
+Edit menu parity: Cut, Copy, Paste, Clear and Select All operate on
+selected catalog items through `MainWindow` and the document model.
+
 Host integration for the Finder-dependent commands: Launch uses macrt
 for classic Mac artifacts and the host opener otherwise; Show in Finder
 becomes Show in File Manager (`platterdex/host.py`); Page Setup and Print
