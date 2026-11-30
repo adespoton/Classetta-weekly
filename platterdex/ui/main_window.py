@@ -10,6 +10,8 @@ from ..labels.store import TemplateStore
 from disktracker import Item, write_dtc
 
 from PyQt6.QtCore import QEventLoop, QModelIndex, Qt
+import sys
+
 from PyQt6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
@@ -73,41 +75,48 @@ UNAVAILABLE = ("Disk label", "Label template")
 # Shortcuts for every command that can be triggered from the UI. Keeping
 # them in one table makes the keyboard model auditable and discoverable.
 SHORTCUTS = {
-    "open_item_action": "Ctrl+Return",
+    "open_item_action": "Primary+Return",
     "up_action": "Alt+Up",
-    "open_action": "Ctrl+O",
-    "new_window_action": "Ctrl+N",
-    "close_action": "Ctrl+W",
-    "save_action": "Ctrl+S",
-    "save_as_action": "Ctrl+Shift+S",
-    "revert_action": "Ctrl+Shift+R",
-    "undo_action": "Ctrl+Z",
-    "find_action": "Ctrl+F",
-    "duplicates_action": "Ctrl+Shift+D",
-    "export_action": "Ctrl+E",
-    "preferences_action": "Ctrl+,",
-    "design_action": "Ctrl+Shift+T",
-    "assign_action": "Ctrl+Shift+L",
-    "sheet_action": "Ctrl+Shift+P",
-    "scan_folder_action": "Ctrl+Shift+F",
-    "update_action": "Ctrl+U",
-    "serial_action": "Ctrl+Alt+S",
-    "scan_image_action": "Ctrl+Shift+I",
-    "batch_action": "Ctrl+Shift+B",
-    "expand_action": "Ctrl+Shift+E",
-    "locate_action": "Ctrl+L",
-    "compare_action": "Ctrl+Shift+C",
-    "tree_view_action": "Ctrl+1",
-    "column_view_action": "Ctrl+2",
-    "disk_map_action": "Ctrl+3",
-    "hidden_action": "Ctrl+H",
-    "info_action": "Ctrl+I",
-    "notes_action": "Ctrl+Alt+N",
-    "edit_note_action": "Ctrl+Alt+E",
-    "notes_window_action": "Ctrl+Alt+Shift+N",
+    "open_action": "Primary+O",
+    "new_window_action": "Primary+N",
+    "close_action": "Primary+W",
+    "save_action": "Primary+S",
+    "save_as_action": "Primary+Shift+S",
+    "revert_action": "Primary+Shift+R",
+    "undo_action": "Primary+Z",
+    "find_action": "Primary+F",
+    "duplicates_action": "Primary+Shift+D",
+    "export_action": "Primary+E",
+    "preferences_action": "Primary+,",
+    "design_action": "Primary+Shift+T",
+    "assign_action": "Primary+Shift+L",
+    "sheet_action": "Primary+Shift+P",
+    "scan_folder_action": "Primary+Shift+F",
+    "update_action": "Primary+U",
+    "serial_action": "Primary+Alt+S",
+    "scan_image_action": "Primary+Shift+I",
+    "batch_action": "Primary+Shift+B",
+    "expand_action": "Primary+Shift+E",
+    "locate_action": "Primary+L",
+    "compare_action": "Primary+Shift+C",
+    "tree_view_action": "Primary+1",
+    "column_view_action": "Primary+2",
+    "disk_map_action": "Primary+3",
+    "hidden_action": "Primary+Shift+H",
+    "info_action": "Primary+I",
+    "notes_action": "Primary+Alt+N",
+    "edit_note_action": "Primary+Alt+E",
+    "notes_window_action": "Primary+Alt+Shift+N",
     "help_action": "F1",
-    "quit_action": "Ctrl+Q",
+    "quit_action": "Primary+Q",
 }
+
+
+# Apple HIG: the command (⌘) key is the primary modifier on macOS, Control
+# elsewhere. "Primary" in SHORTCUTS resolves to the platform's key.
+def resolve_shortcut(shortcut: str) -> str:
+    primary = "Meta" if sys.platform == "darwin" else "Ctrl"
+    return shortcut.replace("Primary", primary)
 BACKUP_LIMIT = 20  # on-disk snapshots kept for the Undo command
 
 
@@ -355,7 +364,7 @@ class MainWindow(QMainWindow):
                 if not value.objectName():
                     value.setObjectName(key)
                 if not value.shortcut() and key in SHORTCUTS:
-                    value.setShortcut(QKeySequence(SHORTCUTS[key]))
+                    value.setShortcut(QKeySequence(resolve_shortcut(SHORTCUTS[key])))
 
     def name_column_width(self) -> int:
         """Default Name width: 32 'n' characters plus cell padding."""

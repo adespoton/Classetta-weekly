@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 
+from PyQt6.QtGui import QKeySequence
+
 from .model.search import AVAILABLE_FIELDS, UNAVAILABLE_FIELDS
 from .ui.find_dialog import OPS, SCOPES
-from .ui.main_window import SHORTCUTS
+from .ui.main_window import SHORTCUTS, resolve_shortcut
 
 
 def inventory() -> dict:
@@ -45,7 +47,10 @@ def inventory() -> dict:
             "edit_note": "edit_note_action",
             "notes_window": "notes_window_action",
         },
-        "keyboard_shortcuts": dict(SHORTCUTS),
+        "keyboard_shortcuts": {
+            name: QKeySequence(resolve_shortcut(sequence)).toString()
+            for name, sequence in SHORTCUTS.items()
+        },
         "search_fields": sorted(AVAILABLE_FIELDS),
         "unavailable_fields": sorted(UNAVAILABLE_FIELDS),
         "search_operators": list(OPS),

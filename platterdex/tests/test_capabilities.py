@@ -18,6 +18,15 @@ def test_inventory_lists_every_surface():
     assert "json" in data["label_export_formats"]
 
 
+def test_primary_modifier_follows_platform(monkeypatch):
+    from platterdex.ui.main_window import resolve_shortcut
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert resolve_shortcut("Primary+S") == "Meta+S"
+    monkeypatch.setattr("sys.platform", "linux")
+    assert resolve_shortcut("Primary+S") == "Ctrl+S"
+
+
 def test_actions_have_stable_object_names():
     pytest.importorskip("PyQt6")
     from PyQt6.QtGui import QAction
