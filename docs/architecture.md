@@ -394,10 +394,47 @@ file](running-apps.md#a-real-system-file)).
 * **Filer navigation.** Filer nests by reading a directory's contents into a
   handle and presenting them in its list view; drilling down opens a new
   view over the selected folder's contents, recursively, with each path
-  tracked in a stack of handles.
+  tracked in a stack of handles. Disk images, archives (StuffIt, Zip,
+  Compact Pro, BinHex, AppleSingle/Double) and DiskTracker catalogs open
+  as browsable folders — no unpacking needed. File ▸ Save Catalog writes
+  a DiskTracker 2 catalog (`.dtc`) of whatever the window browses.
 * **Disktracker indexing.** Disktracker's pipeline crawls a volume's catalog
   tree, populating an indexed database of file metadata and IDs for fast
-  lookup, triggered by volume mount or manual refresh.
+  lookup, triggered by volume mount or manual refresh. It reads DiskTracker
+  1.x (`.dt1`) and 2.x (`.dtc`) catalogs, auto-detecting the format by magic
+  bytes. Unknown bytes in item records are preserved as `front`/`tail`
+  blobs so saves never silently discard data. Extended-data blocks (notes,
+  comments, versions, aliases) are decoded from item record tails when
+  present. Volume headers and label templates are stored at fixed offsets
+  (`disk.offset - 0x88` + `+0x32`) and read/written against real catalogs.
+
+#### Platterdex (catalog browser)
+
+Platterdex is a separate PyQt6 application built on `disktracker`.
+It opens `.dtc`, `.dt1` and `.dtx` catalogs as editable documents:
+
+- **Document model** (`platterdex/model/catalog.py`): `CatalogDocument`
+  holds items, extras (note, comment, version, alias), serials, label
+  templates, legacy-v2 detection and dirty state.
+- **Tree model** (`platterdex/model/item_model.py`): `QAbstractItemModel`
+  over the item tree, with lazy `fetchMore` for catalogs over 50,000
+  items and mmap for catalogs over 16 MiB.
+- **Search** (`platterdex/model/search.py`): criteria, AND/OR/XOR,
+  match case, four scopes (all disks, hierarchy, inside selection,
+  selection only), PCRE operator, saved filters in JSON.
+- **Duplicates** (`platterdex/model/duplicates.py`): groups items by any
+  verified field set (default name + size), with scopes and pre-filters.
+- **Extended index** (`.dtx`): a ZIP containing an unchanged standard
+  dt2 `CATALOG` entry plus an `INDEX.json` entry holding source paths,
+  BNDL data, icon map, parent offsets, expanded state, versions, hashes
+  and Finder flags.
+- **Host integration** (`platterdex/host.py`): Launch uses macrt for
+  classic Mac artifacts and the host opener otherwise; Show in File
+  Manager reveals files in the host file manager; Page Setup and Print
+  use `QtPrintSupport`.
+- **Auto-save**: `.dtx` indexes write atomically to disk, rotate numbered
+  backups (up to 20), and support Edit → Undo Change. Stale `*.bakN`
+  files are removed on index open.
 
 ## The source tree
 

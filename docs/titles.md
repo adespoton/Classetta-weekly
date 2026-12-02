@@ -5829,3 +5829,34 @@ QuickTime 2.0!", and macrt has no QuickTime. `Zurk's Learning Safari
 Demo` shows a bowl of alphabet soup between two rows of letter tiles, A
 to Z, and a click on A (`--steps "c 84,64;w 40"`) puts letters in the
 soup.
+
+## Filer and DiskTracker compatibility
+
+Classetta's Filer and Platterdex catalog browser work with the following
+catalog and media formats:
+
+| Format | Extension | Filer (read-only) | Platterdex (full browser) |
+|---|---|---|---|
+| Disk Tracker 2 catalog | `.dtc` | Yes | Yes |
+| Disk Tracker 1 catalog | `.dt1` | Yes | Yes |
+| Platterdex extended index | `.dtx` | No | Yes |
+| HFS disk image | `.dsk`, `.img` | Yes | Yes |
+| HFS Plus disk image | `.img` | Yes | Yes |
+| MFS disk image | `.dsk` | Yes | Yes |
+| ISO 9660 / CD image | `.iso`, `.cdr`, `.toast` | Yes | Yes |
+| StuffIt archive | `.sit` | Yes | Yes |
+| Compact Pro archive | `.cpt` | Yes | Yes |
+| BinHex | `.hqx` | Yes | Yes |
+| Zip archive | `.zip` | Yes | Yes |
+| Disk image in an archive | any | Yes (nested) | Yes (indexed) |
+
+Filer windows are read-only: items show their catalog metadata (size,
+type, creator, dates) but the underlying file or volume is not present.
+Platterdex opens `.dtc`/`.dt1` catalogs as editable documents and `.dtx`
+extended indexes as auto-saving documents; scans from folders, disk
+images and archives append to the frontmost index.
+
+DiskTracker catalogs created by `disktracker` (version 1.x or 2.x) open
+in both Filer and Platterdex. Catalogs created by DiskTracker 2.4.7 on a
+real Mac open in Platterdex at the 2.0 compatibility level; unknown bytes
+are preserved byte-for-byte on save.

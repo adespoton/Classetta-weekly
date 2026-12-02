@@ -447,6 +447,43 @@ Other checks that drive the floppy drive's hardware themselves still fail:
 the program shows its own "damaged disk" or "not an original" alert, or
 asks for its master disk.
 
+### DiskTracker catalogs and Platterdex
+
+Disk Tracker 2.x catalogs (`.dtc`, `.dt1`) open read-only in a Filer
+window, listing the disks they index as folders. Double-clicking a file
+shows it is recorded in the index rather than stored; File ▸ Get Info
+shows its metadata (size, type, creator, dates).
+
+```sh
+python -m macrt Catalog.dtc             # read-only Filer view of the index
+python -m macrt Catalog.dtc --filer     # same, explicitly
+```
+
+Build a catalog from disk images with the standalone `disktracker`
+library:
+
+```sh
+python -m disktracker index "Disk 1.dsk" "Disk 2.iso" -o Catalog.dtc
+python -m disktracker parse Catalog.dtc   # list every item
+```
+
+The Platterdex catalog browser (`platterdex`) goes beyond the read-only
+Filer view: open a catalog, search with boolean criteria, save filters,
+manage labels, print sheets, and export to Text, CSV, XML or JSON.
+
+```sh
+python -m platterdex.app Catalog.dtc    # open in Platterdex
+```
+
+Extended indexes (`.dtx`) wrap a standard dt2 catalog plus Platterdex
+extras: source paths, BNDL icons, kind labels and rich-text notes.
+Scanning a folder or image creates a `.dtx` automatically. Plain `.dtc`
+and `.dt1` catalogs keep the manual Save / Revert workflow.
+
+```sh
+python -m platterdex.app "1989 Catalog.dtc"
+```
+
 ### Where to find software
 
 Use software you have the right to run. Apple's own system disks, such as

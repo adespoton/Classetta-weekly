@@ -703,6 +703,16 @@ first volume of the name it starts with, finds the folder's files: a
 program copied from a CD into a folder named as the CD, and run with the
 CD's image, finds itself there.
 
+#### Audit notes
+
+macrt's File Manager covers the classic HFS catalog calls, working
+directories, `FSSpec` calls and `FindFolder`. Host folders are treated as
+volumes, so an application can browse the host filesystem as if it were a
+Mac disk. Volume locking (hardware and software) is honoured with
+`wPrErr` / `vLckdErr`. CD-ROM images report their real free space from
+the MDB, while other volumes use macrt's own fixed rule (32,767 blocks
+of 4,096 bytes, 24,576 free).
+
 ### Device Manager
 
 An application's own drivers, the `DRVR` resources in its file. `Open`
@@ -794,9 +804,34 @@ and activation procedures aren't called.
 
 Tracks file locations and metadata across mounted volumes. Provides fast lookups via `DTLookupFile` and `DTGetFileInfo`.
 
+#### Audit notes
+
+The `disktracker` library reads DiskTracker 1.x (`.dt1`) and 2.x
+(`.dtc`) catalogs, auto-detecting the format by magic bytes. Catalogs
+written by DiskTracker 2.4.7 open in the 2.0 compatibility mode, with
+canonical volume-header bytes at `0x270` and words at `0x1CC` emitted by
+`write_dtc`. Round-trip saves preserve unknown bytes (`front`/`tail`
+blobs) so nothing is silently discarded. Extended-data blocks (notes,
+comments, versions, aliases) are decoded from item record tails when
+present. Volume headers and label templates are stored at fixed offsets
+(`disk.offset - 0x88` + `+0x32`) and read/written against real catalogs.
+
 ### Filer
 
 High-level file operations. Simplifies moving, copying, and deleting files with `FLCopyFile`, `FLMoveFile`, and `FLDeleteFile`.
+
+#### Audit notes
+
+The Filer window lists host folders, mounted disk images, archive
+contents, and DiskTracker catalog disks as browsable folders. Nested
+archives open in their own windows; double-clicking an archive member
+opens it as a folder or launches it. File ▸ Save Catalog writes a Disk
+Tracker 2 catalog (`.dtc`) of whatever the window browses. Disk Tracker
+catalogs open read-only: items show catalog metadata but the underlying
+files are not stored. Filer menus include File (Open, Get Info, Display
+Contents, Save Catalog, Extract, Close, Eject), View (by Icon, by Name,
+by Date, by Size, by Kind), and Special (Clean Up Window, Empty Trash,
+Erase Disk, Set Startup, Restart, Shutdown).
 
 ## Processes and communication
 

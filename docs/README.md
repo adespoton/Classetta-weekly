@@ -14,6 +14,8 @@ These pages say how to use it, what it implements, and how it's built.
 | [How macrt works](architecture.md) | The processor, the trap dispatcher, memory, drawing, resources and files, and the source tree |
 | [Working on macrt](development.md) | The tests and what each covers, the 68k test applications, and adding a Toolbox routine |
 | [Surveying many applications](survey.md) | Running hundreds of titles headless, and comparing two surveys to see what a change did |
+| [Agent & programmatic guide](agent-api.md) | Driving macrt and Platterdex without a mouse or GUI: Guest API, Apple Events, dump-volume, UI actions by name |
+| [Platterdex plan & gap audit](platterdex-plan.md) | Product plan for the DiskTracker catalog browser: what's implemented, what's missing, acceptance checklist |
 
 ## Where to start
 

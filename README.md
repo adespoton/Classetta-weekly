@@ -6,12 +6,13 @@ No disassembly or manual translation is needed: programs run as they did on a Ma
 
 ---
 
-## Key Capabilities
+## What it does
 
-- **Classic Mac Application Execution:** Run 68000-family Mac applications (from early classics like TeachText and MacWrite to later titles) directly on Linux, macOS, or Windows.
-- **Unified Filer & Disk Management:** Browse host filesystems, mount and explore disk images (CDs, floppies, hard disk images in various formats), and extract or launch files seamlessly.
-- **DiskTracker Catalog Browser (Platterdex):** Browse offline media indices (`.dtc`, `.dt1`, `.dtx`), search with complex criteria, manage custom labels, and inspect rich-text notes or 32-bit icons.
-- **Flexible Display Modes:** Run applications inside an emulated 1-bit Mac screen, with standard global menu bars, or as individual host windows with separate title bars.
+- **Run classic Mac applications:** TeachText, Microsoft Excel, MacWrite, MacPaint and Word 1.0 from 1984, games such as Creepy Castle and Glider+, and many more from the 1984–1992 era. Each one gets its own window on your desktop next to your other programs.
+- **Browse disk images and archives:** Mount `.dsk`, `.img`, `.iso`, `.dmg`, `.moof`, `.sit`, `.hqx` and dozens of other formats as disks or folders. Double-click through archives-within-archives, extract files, or launch applications directly.
+- **Keep offline media catalogs:** Platterdex, the built-in DiskTracker-compatible catalog browser, opens `.dtc`, `.dt1` and `.dtx` indexes of disks you no longer have mounted. Search by name, size, type, creator, label, note or version, with boolean filters and saved searches.
+- **Print and export catalogs:** Page Setup and Print render catalogs to your host's printer or to PDF. Export lists as Text, CSV, XML or JSON.
+- **Save virtual drives to disk:** `--dump-volume` writes the emulated startup disk's complete contents to a raw HFS image when an application quits, so anything created or changed inside can be inspected later.
 
 ---
 
@@ -36,9 +37,18 @@ python -m macrt App.bin --dump-volume out.dsk   # Save the virtual drive to an H
 
 ---
 
+## Key applications bundled with Classetta
+
+- **macrt** — the classic Mac runtime. Runs 68k applications, mounts disk images, opens archives.
+- **Platterdex** — the DiskTracker catalog browser (`python -m platterdex.app`). Browse offline media catalogs, search, label, print and export.
+- **disktracker** — the standalone DiskTracker catalog library (`python -m disktracker`). Read, write and build `.dtc`/`.dt1` catalogs from disk images.
+
+---
+
 ## Documentation
 
 For comprehensive guides, see the [documentation index](docs/README.md):
+
 - **[Running Mac Applications](docs/running-apps.md):** Installation, disk preparation, command-line options, and troubleshooting.
 - **[Titles Tried So Far](docs/titles.md):** Compatibility list of classic software tested with Classetta.
 - **[Disk Images & Archives](docs/disk-images.md):** Supported file formats and filesystem handling.
