@@ -52,11 +52,13 @@ and how far it gets.
 - **Disktracker:** Load .dtc files to browse offline media indices; create new indices from mounted volumes; reveal or open original files directly from the Filer index view.
 - **Filer:** Native file management window; enabled by default on loads or via `--filer`. Browse host filesystems, drill into nested disk images and archives, extract contents, or launch applications and files directly from the interface.
 
-- **Not there yet:** Apple events and PPC sessions between
-  applications; anything plugged into the serial ports, and AppleTalk;
-  the event filter and activation procedures of custom Open and Save
-  dialogs; speech. Applications that need them get as far as they can
-  without them.
+- **Not there yet:** PPC sessions between applications;
+  anything plugged into the serial ports, and AppleTalk; the event
+  filter and activation procedures of custom Open and Save dialogs;
+  speech. Apple events now include high-level-event handling, the
+  Apple Event Manager's dictionary and coercion layers, and remote
+  calls from Python into an application's own handlers. Applications
+  that need the rest get as far as they can without them.
 
 ## Quick start
 
@@ -124,8 +126,6 @@ read for what. In short:
 
 ## Next
 
-1. Suspend and resume when a host window gains or loses focus, so the
-   clipboard follows without an extra click.
 2. What [Not yet](docs/toolbox.md#not-yet) lists.
 3. More real applications, fixing whatever each one reaches first (see
    [the ones tried so far](docs/titles.md)).

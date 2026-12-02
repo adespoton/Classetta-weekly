@@ -1157,7 +1157,6 @@ every package being always there.
 
 ## Not yet
 
-- Apple events and PPC sessions between applications;
 - anything plugged into the serial ports, and AppleTalk;
 - in custom Open and Save dialogs, the application's event filter and
   System 7's activation procedures;
