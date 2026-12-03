@@ -59,7 +59,7 @@ import machfs
 
 from ..macfile import (APPLE_DOUBLE, APPLE_SINGLE, AS_DATA, AS_FINDER_INFO, AS_NAME, AS_RSRC,
                        BINHEX_BANNER, HostFolder, MacFile, MemoryFolder, OnDisk, ToolboxFolder,
-                       VolumeFolder, load_file)
+                       VolumeFolder, load_file, load_volume)
 from ..memory import from_mac, to_mac
 from . import lowmem
 
@@ -938,7 +938,7 @@ def _physical(n: int) -> int:
 class FileSystem:
     """Every volume, open file and working directory: one per System."""
 
-    def __init__(self, system: System):
+    def __init__(self, system: System, boot_image: str | Path | None = None):
         self.system = system
         self.mem = system.mem
         self.lock = system.lock
@@ -953,7 +953,14 @@ class FileSystem:
         self.fcb_buffer = system.sys_heap.new_ptr(size, clear=True)
         self.mem.w16(self.fcb_buffer, size)
         self.mem.w32(lowmem.FCBSPtr, self.fcb_buffer)
-        self.boot = self.mount(BOOT_VOLUME, Store())
+        if boot_image is not None:
+            # Load a disk image into memory as the boot drive, in place of
+            # the empty "Macintosh HD".  Everything on the image — its
+            # System Folder, files, folders — becomes the startup volume.
+            vol = load_volume(boot_image)
+            self.boot = self.mount(vol.name, ImageStore(vol))
+        else:
+            self.boot = self.mount(BOOT_VOLUME, Store())
         self.boot.crdate = BOOT_CREATED
         self.system_folder = self.make_dir(self.boot.root, SYSTEM_FOLDER)
         self.boot.blessed = self.system_folder.cnid

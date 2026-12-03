@@ -90,6 +90,7 @@ class DisplayConfig:
     disks: list = field(default_factory=list)    # disk images in the drives, in order
     sound: bool = False                          # play the Mac's sound on the host's output
     record_sound: str | None = None              # and write it to this WAV file
+    boot_image: str | None = None                # a disk image to load as the boot drive
 
     def __post_init__(self):
         if self.host not in HOSTS:
@@ -270,7 +271,8 @@ class Display(QObject):
                              disk_system=disk_system, disk_fonts=fonts_beside(disk_system),
                              speed=self.config.speed, model=self.config.model,
                              sound=self.sound, depth=self.config.depth,
-                             row_bytes=self.config.row_bytes)
+                             row_bytes=self.config.row_bytes,
+                             boot_image=self.config.boot_image)
         for disk in disks:
             self.system.files.mount_folder(VolumeFolder(disk))
         # The window and the application-wide filter come once nothing

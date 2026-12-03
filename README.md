@@ -33,6 +33,7 @@ python -m macrt App.bin             # Run a MacBinary or BinHex application
 python -m macrt "System 6.0.8.dsk"  # Mount a disk image in a Filer window
 python -m macrt Catalog.dtc         # Open an offline DiskTracker catalog
 python -m macrt App.bin --dump-volume out.dsk   # Save the virtual drive to an HFS image on quit
+python -m macrt App.bin --boot-image Boot.dsk   # Load a disk image as the boot drive (Macintosh HD)
 ```
 
 ---

@@ -338,6 +338,10 @@ def parse_args(argv=None):
                     help="write the boot volume to a raw HFS disk image when the app exits")
     ap.add_argument("--dump-all-volumes", metavar="DIR",
                     help="write every mounted volume to a raw HFS image in DIR when the app exits")
+    ap.add_argument("--boot-image", metavar="IMAGE.dsk",
+                    help="load a disk image into memory as the boot drive (Macintosh HD) "
+                         "instead of the empty startup disk; its contents are the system "
+                         "and everything the application sees on the boot volume")
     args = ap.parse_args(argv)
     if args.memory is not None and args.memory <= 0:
         ap.error("--memory is a size in K, more than 0")
@@ -489,7 +493,8 @@ def main(argv=None) -> int:
                                         system_file=system_file, speed=args.speed,
                                         model=args.model, depth=args.depth,
                                         row_bytes=args.row_bytes, disks=disks,
-                                        sound=not args.no_sound, record_sound=args.record_sound))
+                                        sound=not args.no_sound, record_sound=args.record_sound,
+                                        boot_image=args.boot_image))
     except (OSError, ValueError) as e:      # a screen too big, a WAV file that can't be made
         print(f"macrt: {e}", file=sys.stderr)
         return 2

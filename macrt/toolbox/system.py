@@ -23,6 +23,7 @@ import struct
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from unicorn.m68k_const import UC_CPU_M68K_M68020, UC_CPU_M68K_M68030
 
@@ -347,7 +348,8 @@ class System:
                  menu_bar_height: int = 20, system_file: MacFile | None = None,
                  disk_system: MacFile | None = None, disk_fonts: Sequence[MacFile] = (),
                  speed: float | None = None, model: str = "plus", sound: Sequence = (),
-                 depth: int | None = None, row_bytes: int | None = None):
+                 depth: int | None = None, row_bytes: int | None = None,
+                 boot_image: str | Path | None = None):
         """system_file: a real System file to use in place of macrt's own.
         disk_system: the System file on the disk the applications come
         from, whose fonts macrt's own adds (see _disk_fonts), and
@@ -476,7 +478,7 @@ class System:
                         if self.model.color else None)
         self.open_wmgr_port()
         mem.w32(lowmem.GrayRgn, new_rgn(self.sys_heap, Rect(desk_top, 0, h, w)))
-        self.files = FileSystem(self)
+        self.files = FileSystem(self, boot_image)
         self.fcbs = self.files.fcbs                     # open files, by reference number
         self._open_system_file(system_file, disk_system, disk_fonts)
         self.screen = Screen(self, desk_top)            # the buffer at ScrnBase

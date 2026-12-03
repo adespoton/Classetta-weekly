@@ -516,6 +516,7 @@ python -m macrt FILE... [--app NAME]... [options]
 | `--system FILE` | Uses a real System file, or a disk image holding one, in place of macrt's own small one. See below. |
 | `--inject FILE[:NAME]` | Copies a host file onto the boot volume, "Macintosh HD", before launching anything; the name after `:` is the Mac name. Repeat it to add several. This is the in-memory startup disk, so files injected here are visible to the application as ordinary files. |
 | `--dump-volume IMAGE.dsk` | Writes the boot volume to a raw HFS disk image when the application quits. Everything the application created or changed on "Macintosh HD" is included, so a disk image can be inspected with `disktracker`, mounted by macrt (`python -m macrt IMAGE.dsk --filer`) or opened in an emulator. |
+| `--boot-image IMAGE.dsk` | Loads a disk image into memory as the boot drive ("Macintosh HD") instead of the empty startup disk. Everything on the image — its System Folder, files and folders — is what the application sees when it starts. Changes stay in memory and are lost when macrt quits; use `--dump-volume` to save them. |
 | `--host desktop` | Each Mac window is a window on your desktop, with one menu bar for the front application. This is the default. |
 | `--host screen` | Everything is drawn inside one window that is the Mac's screen. |
 | `--menubar global` | One menu bar, the front application's. This is the default. |

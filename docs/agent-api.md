@@ -56,6 +56,7 @@ These capture everything created or changed inside the emulated startup disk, so
 --inject SRC:DST  # copy a host file onto the startup disk
 --dump-volume PATH   # write the startup disk image to PATH when the app quits
 --dump-all-volumes   # write every volume image
+--boot-image PATH    # load a disk image as the boot drive (Macintosh HD) instead of the empty startup disk
 --trace-traps     # log every trap call to stderr
 ```
 
