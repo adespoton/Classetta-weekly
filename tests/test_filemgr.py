@@ -339,6 +339,11 @@ def test_paths_working_directories_and_the_search_path(qapp):
     files.create(0, a.cnid, "Inner")
     assert files.lookup(0, 0, ":A:Inner").parent is a
     assert files.lookup(0, 0, "Macintosh HD:A:Inner").parent is a
+    # Slashes separate components too: CodeWarrior's path code hands the
+    # File Manager a pathname like "Macintosh HD/A:Inner" as it stands.
+    assert files.lookup(0, 0, "Macintosh HD/A/Inner").parent is a
+    assert files.lookup(0, 0, "Macintosh HD/A:Inner").parent is a
+    assert files.lookup(0, 0, ":A/Inner").parent is a
     wd = files.open_wd(0, a.cnid, None, fm.ERIK)
     assert wd <= fm.WD_FIRST + fm.WD_LEN * fm.MAX_WDS and wd < -32000
     assert files.open_wd(0, a.cnid, None, fm.ERIK) == wd        # the same one again

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import calendar
 import os
+import re
 import struct
 import time
 from dataclasses import dataclass
@@ -1519,17 +1520,22 @@ class FileManager:
 
     def resolve(self, vref: int, dirid: int, name: str | None) -> tuple[Volume, Dir, str | None]:
         """The directory a pathname leads to, and the name at its end, or
-        None if it names that directory."""
+        None if it names that directory.  A ':' begins a partial pathname
+        from the directory given, and '/' separates components too: paths
+        built for the C libraries with slashes (CodeWarrior's, in SKAT 4's
+        "Macintosh HD/App/LOGIK:FILE") go to the File Manager as they
+        stand."""
         path = name or ""
-        if ":" in path and not path.startswith(":"):
-            vol_name, path = path.split(":", 1)
-            vol = self.fs.volume_named(vol_name)
+        first = next((i for i, c in enumerate(path) if c in ":/"), -1)
+        if first > 0:
+            vol = self.fs.volume_named(path[:first])
             d = vol.root
+            path = path[first + 1:]
         else:
             vol, d = self._start(vref, dirid)
-            if path.startswith(":"):
+            if path[:1] in (":", "/"):
                 path = path[1:]
-        parts = path.split(":")
+        parts = re.split("[:/]", path)
         names_dir = parts[-1] == ""
         if names_dir:
             parts.pop()
@@ -1615,8 +1621,10 @@ class FileManager:
         ("Disk:" or "Disk:Folder"), else by number.  A name with no colon
         is a file's, which names no volume (MacWrite flushes the volume
         with its document's name in the block)."""
-        if name and ":" in name and not name.startswith(":"):
-            return self.fs.volume_named(name.split(":", 1)[0])
+        if name and not name.startswith((":", "/")):
+            first = next((i for i, c in enumerate(name) if c in ":/"), -1)
+            if first > 0:
+                return self.fs.volume_named(name[:first])
         return self._start(vref, 0)[0]
 
     def item(self, vref: int, dirid: int, index: int) -> Node:
