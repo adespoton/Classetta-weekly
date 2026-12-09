@@ -90,7 +90,7 @@ def _patched(t, key: int, args: tuple = (), result: str = "") -> tuple[bool, int
         return False, 0
     t.in_patch.add(key)
     try:
-        return True, t.call(patch, args, result)
+        return True, t.call(patch.addr, args, result)
     finally:
         t.in_patch.discard(key)
 

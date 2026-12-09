@@ -11,6 +11,7 @@ from guest import Guest, Processor
 
 from macrt.m68k import dispatch, runtime
 from macrt.m68k.glue_os import Gestalt, SysEnvirons
+from macrt.toolbox.system import TrapPatch
 from macrt.memory import RAM, BusError
 from macrt.toolbox import constants as k
 from macrt.toolbox import events, lowmem, system
@@ -913,7 +914,8 @@ def test_the_event_manager_calls_system_task_and_system_event_through_their_patc
     from macrt.m68k import glue_desk
     g = Guest()
     task, event = 0xF00000, 0xF00010
-    g.patches = {glue_desk.SYSTEM_TASK: task, glue_desk.SYSTEM_EVENT: event}
+    g.patches = {glue_desk.SYSTEM_TASK: TrapPatch(addr=task, owner="Test", prev=None),
+                 glue_desk.SYSTEM_EVENT: TrapPatch(addr=event, owner="Test", prev=None)}
     g.in_patch, g.machine.drivers = set(), {}           # no desk accessories open
     g.mem.w8(lowmem.SEvtEnb, 0xFF)                      # as the runtime starts
     g.procs[task] = lambda: glue_desk.give_time(g)      # calls back in, and gets the System's

@@ -14,7 +14,7 @@ from macrt.toolbox import lowmem, qdraw
 from macrt.toolbox.api import Toolbox
 from macrt.toolbox.events import EventQueue
 from macrt.toolbox.quickdraw import GrafPort
-from macrt.toolbox.system import System
+from macrt.toolbox.system import System, TrapPatch
 from macrt.toolbox.types import Point, Rect
 
 
@@ -100,6 +100,10 @@ class Guest:
         self.calls = []
         self.procs = {}
         self.missing_asked = []
+        # Trap patches installed on this process's context: key -> TrapPatch.
+        self.patches: dict[int, TrapPatch] = {}
+        self.in_patch: set[int] = set()
+        self.in_gne_patch = False
 
     def asked_missing(self, name: str) -> None:
         self.missing_asked.append(name)

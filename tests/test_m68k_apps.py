@@ -1579,12 +1579,16 @@ def test_a_control_panels_init_patches_stay_for_the_applications_after(harness, 
     h.wait_until(lambda: proc.windows and proc.windows[0].visible and len(sent) >= 2,
                  timeout=10, what="Panel's window")
     patch = proc.runner.patches[0xA9C8]
-    in_system_heap = proc.system.heap_of(patch) is proc.system.sys_heap
+    in_system_heap = proc.system.heap_of(patch.addr) is proc.system.sys_heap
     assert in_system_heap == bool(attrs)
     f = open_application(APPS / "Hello.bin")
     hello = h.d.launch(f.name, None, app=f)
     h.wait_until(lambda: hello.windows, timeout=10, what="Hello's window")
-    assert hello.runner.patches.get(0xA9C8) == (patch if attrs else None)
+    got = hello.runner.patches.get(0xA9C8)
+    if attrs:
+        assert got is not None and got.addr == patch.addr and got.permanent
+    else:
+        assert got is None
     assert not h.d.system_errors
 
 

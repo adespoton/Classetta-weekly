@@ -11,6 +11,7 @@ from macrt.m68k.glue_resources import (GET1_RESOURCE, GET_RESOURCE, RESOURCE_STU
 from macrt.resfork import Resource
 from macrt.toolbox import resources as rm
 from macrt.toolbox.files import fsRdWrPerm
+from macrt.toolbox.system import TrapPatch
 
 STR, ICON = (int.from_bytes(t, "big") for t in (b"STR ", b"ICON"))
 FORK = [Resource(b"STR ", 128, pstr("Hello"), b"Greeting"),
@@ -134,7 +135,7 @@ def test_a_patch_on_the_resource_stub_is_called_to_read_resources_in(qapp):
     g = Processor(FORK)
     res = g.process.resources
     g.thread_id = threading.get_ident()
-    patch = 0x1234
+    patch = TrapPatch(addr=0x1234, owner="Test App", prev=None)
     g.patches = {RESOURCE_STUB: patch}
     res.load_hook = lambda m, e, force: load_resource(g, m, e, force)
     seen = []
@@ -154,7 +155,7 @@ def test_a_patch_on_the_resource_stub_is_called_to_read_resources_in(qapp):
     h = g("GetResource", STR, 129)
     assert g.contents(h) == b"made" and len(seen) == 1
     addr, a0, a4, a2, a3, loading = seen[0]
-    assert (addr, a0, loading) == (patch, patch, True)
+    assert (addr, a0, loading) == (patch.addr, patch.addr, True)
     assert a2 == a3 == rm.ResourceMap(g.mem, a4).find(b"STR ", 129).addr
     assert [g.cpu.a(n) for n in range(5)] == [0x100 + n for n in range(5)]
 
@@ -181,18 +182,20 @@ def test_the_toolbox_gets_resources_through_a_patch_on_getresource(qapp):
     g = Guest(FORK)
     res = g.process.resources
     g.thread_id = threading.get_ident()
-    get, get1 = 0x1234, 0x2345
+    get_addr, get1_addr = 0x1234, 0x2345
+    get, get1 = (TrapPatch(addr=get_addr, owner="Test App", prev=None),
+                 TrapPatch(addr=get1_addr, owner="Test App", prev=None))
     g.patches = {GET_RESOURCE: get, GET1_RESOURCE: get1}
     res.get_hook = lambda rtype, rid, one: get_resource(g, rtype, rid, one)
     made = g.handle(pstr("Made"))
-    g.procs = {get: lambda rtype, rid: made if rid == 129 else g("GetResource", rtype, rid),
-               get1: lambda rtype, rid: made}
+    g.procs = {get_addr: lambda rtype, rid: made if rid == 129 else g("GetResource", rtype, rid),
+               get1_addr: lambda rtype, rid: made}
 
     assert g.contents(g("GetString", 129)) == pstr("Made")
-    assert g.calls == [(get, (("l", STR), ("h", 129)))]
+    assert g.calls == [(get_addr, (("l", STR), ("h", 129)))]
     assert g.contents(g("GetString", 128)) == pstr("Hello") and len(g.calls) == 2
     assert g.contents(g("GetResource", STR, 129)) == pstr("Bye") and len(g.calls) == 2
-    assert res.Get1Resource("STR ", 128) == made and g.calls[-1] == (get1, (("l", STR), ("h", 128)))
+    assert res.Get1Resource("STR ", 128) == made and g.calls[-1] == (get1_addr, (("l", STR), ("h", 128)))
     assert g.contents(g("Get1Resource", STR, 128)) == pstr("Hello") and len(g.calls) == 3
 
     # The application isn't the one running: the Resource Manager gets it.

@@ -47,6 +47,7 @@ from ..toolbox.menus import MenuInfo
 from ..toolbox.quickdraw import GRAY_PAT
 from ..toolbox.screen import DESK
 from ..toolbox.system import EMPTY_END, ROM_BASE, ROM_SIZE
+from ..trace import TraceRecorder
 from ..toolbox.types import Point, Rect
 from ..toolbox.windows import WindowRecord
 from . import cpu as m68k
@@ -800,8 +801,9 @@ class Runner:
         self.ctx = None
         self.holding = False
         self.expanding = False                      # running a 'dcmp'
-        # Trap key -> address, from SetTrapAddress; the INITs' are everyone's.
-        self.patches: dict[int, int] = dict(process.system.init_patches)
+        # Trap key -> TrapPatch, from SetTrapAddress; the INITs' are everyone's.
+        self.patches: dict[int, TrapPatch] = dict(process.system.init_patches)
+        self.recorder: TraceRecorder | None = None   # trap recording sink, if any
         self.history: collections.deque = collections.deque(maxlen=16)
         self.reported: set[str] = set()
         self.unimplemented_calls: collections.Counter = collections.Counter()
@@ -828,6 +830,23 @@ class Runner:
         self.thread_id: int | None = None   # its thread's, once it runs
         process.events.enabled = lambda: self.mem.r16(lowmem.SysEvtMask)
         process.heap.grow_zone = self.call_grow_zone
+
+    @property
+    def cycles(self) -> int:
+        """The 68000 instruction cycles this process has run, counted per
+        block: the instruction-budget counter.  Zero until the core runs."""
+        return self.cpu.cycles
+
+    @property
+    def frame_phase(self) -> dict:
+        """Where in a screen frame the process is: whether VBL tasks are
+        counting down, the retrace is pending, and the Time/Deferred
+        managers have work.  The frame-phase profiling counters."""
+        cpu = self.cpu
+        return {"vbl": cpu.vbl_counting(),
+                "retrace": bool(cpu.retrace_pending),
+                "timers": cpu.timers_waiting(),
+                "deferred": cpu.deferred_waiting()}
 
     # =====================================================================
     # Life cycle
@@ -1169,6 +1188,7 @@ class Runner:
             part.a5, part.left_a5 = part.left_a5, 0
         self.history.append((word, pc))
         self.screen.tick()          # show what it's written in the screen buffer
+        self._record(word, pc)
         if self.trace:
             log.debug("%s: %s at $%06X", self.process.name, dispatch.describe(self, word), pc)
         start, end = self.machine.stubs
@@ -1191,7 +1211,7 @@ class Runner:
             if patch is not None:
                 if not word & 0x400:
                     cpu.push32(pc + 2)
-                cpu.pc = patch
+                cpu.pc = patch.addr
                 return
             cpu.pc = cpu.pop32() if word & 0x400 else pc + 2
             self._dispatch(word, pc)
@@ -1203,11 +1223,15 @@ class Runner:
         else:
             patch = self.patches.get(key)
             if patch is not None:
-                self._call_os_patch(patch, word, pc + 2)
+                self._call_os_patch(patch.addr, word, pc + 2)
                 return
         cpu.pc = pc + 2
         self._dispatch(word, pc)
         cpu.set_cc_from_word(cpu.d(0))
+
+    def _record(self, word: int, pc: int) -> None:
+        if self.recorder is not None:
+            self.recorder.add(word, pc, self.patches)
 
     def _vectored_trap(self) -> None:
         """The ROM's A-line dispatcher, jumped to as through vector $28,

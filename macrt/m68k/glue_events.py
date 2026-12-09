@@ -34,7 +34,7 @@ def WaitNextEvent(t, mask, event_p, sleep, mouse_rgn):
         sleep = to_next_tick()          # as GetNextEvent does
     patch = t.patches.get(GET_NEXT_EVENT)
     if patch is not None and not t.in_gne_patch:
-        got = _through_patch(t, patch, mask, event_p, sleep)
+        got = _through_patch(t, patch.addr, mask, event_p, sleep)
         if not got:
             t.null_tick = tick_count()
         return got

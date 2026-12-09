@@ -229,7 +229,7 @@ class SegmentLoader:
         resources = t.process.resources
         patch = t.patches.get(GET_RESOURCE)
         if patch is not None:
-            h = t.call(patch, (("l", CODE), ("h", seg)), "p") & t.mem.system.addr_mask
+            h = t.call(patch.addr, (("l", CODE), ("h", seg)), "p") & t.mem.system.addr_mask
         else:
             h = resources.GetResource("CODE", _code_id(seg))
         if h and not t.mem.r32(h) & t.mem.system.addr_mask:

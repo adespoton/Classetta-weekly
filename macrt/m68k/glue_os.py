@@ -16,11 +16,11 @@ from ..memory import from_mac
 from ..process import Process, size_resource
 from ..toolbox import lowmem, script
 from ..toolbox.constants import activateEvt, event_mask, kHighLevelEvent, osEvt, updateEvt
-from ..toolbox.events import EventRecord, ProcessKilled, tick_count
+from ..toolbox.events import EventRecord, ProcessKilled, microseconds, tick_count
 from ..toolbox.files import File, FileError
 from ..toolbox.gdevice import VIDEO_SLOT
 from ..toolbox.memmgr import GZ_PROC, MIN_BLOCK, ZONE_HEADER, memWZErr, nilHandleErr, noErr
-from ..toolbox.system import DEFAULT_PARTITION, RAM_SIZE
+from ..toolbox.system import DEFAULT_PARTITION, RAM_SIZE, TrapPatch
 from . import (decompressors, dispatch, glue_components, glue_desk, glue_sony, glue_threads,
                segload, timemgr)
 from .dispatch import raw, trap
@@ -503,7 +503,7 @@ def _trap_key(num: int, new: bool, toolbox: bool) -> int:
 def trap_address(t, key: int) -> int:
     patch = t.patches.get(key)
     if patch is not None:
-        return patch
+        return patch.addr
     if ((key == QD32TRAP and not t.system.model.color)
             or (key in SLOT_TRAPS and not t.system.model.slots)
             or (key in ADB_TRAPS and not t.system.model.adb)):
@@ -536,10 +536,14 @@ def GetTrapAddress(t, num, new, toolbox):
 @trap
 def SetTrapAddress(t, addr, num, new, toolbox):
     key = _trap_key(num, new, toolbox)
-    if (addr & 0xFFFFFF) == t.machine.stub_for(key):
+    stub = t.machine.stub_for(key)
+    current = trap_address(t, key)          # what the trap vectors to now: patch or original
+    if (addr & 0xFFFFFF) == stub:
         t.patches.pop(key, None)            # the original put back
     else:
-        t.patches[key] = addr & 0xFFFFFF
+        t.patches[key] = TrapPatch(addr=addr & 0xFFFFFF, owner=t.process.name,
+                                   prev=None if current == stub else current,
+                                   permanent=False)
 
 
 @raw(UNIMPLEMENTED)
@@ -627,6 +631,12 @@ def Gestalt(t, selector):
         value = t.mem.r32(response)
         cpu.sp = response + 4
         return err, value
+    # A preference override for the running application (macrt.prefs)
+    # answers before the machine's own table, but after a selector the
+    # application itself installed above.
+    override = t.system.gestalt_overrides.get(selector)
+    if override is not None:
+        return override
     value = gestalt_table(t).get(selector)
     if value is None:
         code = selector.to_bytes(4, "big")
@@ -852,7 +862,7 @@ def DateToSeconds(t, p):
 
 @raw(0xA193)
 def Microseconds(t, word):
-    us = int(time.monotonic() * 1_000_000)
+    us = microseconds()
     t.cpu.set_a(0, us >> 32)
     t.cpu.set_d(0, us)
 

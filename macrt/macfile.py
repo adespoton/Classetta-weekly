@@ -2368,7 +2368,9 @@ def open_applications(paths, names=()) -> list[MacFile]:
     return open_disks(paths, names)[0]
 
 
-def open_disks(paths, names=(), *, browse: bool = False) -> tuple[list[MacFile], list[machfs.Volume]]:
+def open_disks(paths, names=(), *, browse: bool = False,
+               mounted: set[Path] | None = None
+               ) -> tuple[list[MacFile], list[machfs.Volume]]:
     """The applications to launch, from several files, and the disk images
     among them, in the order they came, to be put in the drives.  Each file
     that isn't a disk image is an application; from the images, the names
@@ -2387,9 +2389,15 @@ def open_disks(paths, names=(), *, browse: bool = False) -> tuple[list[MacFile],
 
     With browse and no names, nothing is taken from the images: they are
     the caller's to show, in Filer windows, and only the files that
-    aren't images are applications here."""
+    aren't images are applications here.
+
+    mounted: resolved paths of volumes mounted with --mount.  macrt never
+    launches an executable from a mounted volume, so any application that
+    would come from one is refused here (ROMAW's "never launch from a
+    mounted volume" discipline)."""
     opened = [(Path(p), *_volume_or_file(p, browse=browse)) for p in paths]
-    images = [(path, volume) for path, volume, _ in opened if volume is not None]
+    image_paths = [path for path, volume, _ in opened if volume is not None]
+    images = list(zip(image_paths, [volume for _, volume, _ in opened if volume is not None]))
     if names and not images:
         raise ValueError("--app picks an application on a disk image, and there's none here")
     where = ", ".join(path.name for path, _ in images)
@@ -2428,6 +2436,10 @@ def open_disks(paths, names=(), *, browse: bool = False) -> tuple[list[MacFile],
         if volume is None:
             apps.append(f)
             continue
+        if mounted and any(path.resolve() == m for m in mounted) and \
+                (i in picked or (not names and not browse and not disks_only
+                                 and not _runs_nothing(volume))):
+            raise ValueError(f"won't launch an application from the mounted volume {path}")
         if i in picked:
             apps += picked[i]
         elif not names and not browse and not disks_only and not _runs_nothing(volume):

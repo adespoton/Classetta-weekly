@@ -51,7 +51,7 @@ from collections import deque
 from ..toolbox import constants as k
 from ..toolbox import lowmem
 from ..toolbox.quickdraw import QD_GLOBALS_SIZE, QD_GRAY
-from ..toolbox.system import APP_PARAMS
+from ..toolbox.system import APP_PARAMS, TrapPatch
 from ..toolbox.types import Rect
 from . import dispatch, glue_desk, glue_dialogs, glue_os
 from .runtime import SystemError68k
@@ -270,8 +270,10 @@ class Host:
         self.extension += [(p, p + n) for heap, was in zip(heaps, before)
                            for p, n in heap.blocks().items() if p not in was]
         part = t.process.partition
-        t.system.init_patches.update((key, at) for key, at in t.patches.items()
-                                     if not part.start <= at & t.mem.system.addr_mask < part.end)
+        t.system.init_patches.update(
+            (key, TrapPatch(addr=at.addr, owner=at.owner, prev=at.prev, permanent=True))
+            for key, at in t.patches.items()
+            if not part.start <= (at.addr & t.mem.system.addr_mask) < part.end)
         # The Notification Manager's requests made as the Mac starts up are
         # answered as its event mechanism begins.
         glue_os.respond(t)

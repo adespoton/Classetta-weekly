@@ -245,7 +245,7 @@ def get_resource(t, rtype: bytes, rid: int, one: bool) -> int | None:
     patch = t.patches.get(GET1_RESOURCE if one else GET_RESOURCE)
     if patch is None or not t.on_own_thread():
         return None
-    return t.call(patch, (("l", int.from_bytes(rtype, "big")), ("h", rid)), "p") & t.mem.system.addr_mask
+    return t.call(patch.addr, (("l", int.from_bytes(rtype, "big")), ("h", rid)), "p") & t.mem.system.addr_mask
 
 
 def load_resource(t, m: ResourceMap, e: Entry, force: bool) -> int | None:
@@ -264,8 +264,8 @@ def load_resource(t, m: ResourceMap, e: Entry, force: bool) -> int | None:
     cpu.set_a(4, m.handle)
     cpu.set_a(3, e.addr)
     cpu.set_a(2, e.addr)
-    cpu.set_a(0, patch)
-    t._jsr(patch)
+    cpu.set_a(0, patch.addr)
+    t._jsr(patch.addr)
     h = cpu.a(0) & cpu.mask
     cpu.restore(ctx)
     rm.SetResLoad(res_load)
