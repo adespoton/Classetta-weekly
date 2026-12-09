@@ -100,6 +100,18 @@ def test_the_finder_is_what_exit_to_shell_would_launch(harness):
     assert proc.system.mem.read(lowmem.FinderName, 7) == b"\x06Finder"
 
 
+def test_lo3bytes_is_the_24_bit_mask_on_a_32_bit_machine(harness):
+    """Lo3Bytes ($31A) is $00FFFFFF whatever the addressing mode: code
+    ANDs a reference entry's attributes-and-offset long with it to get
+    the 24-bit offset, as AppWare's _ResourceStub patch does for its
+    compressed segments.  Adventure Creator 2.0 died with eofErr
+    reading its CODE segments when this held the full 32-bit mask."""
+    h = harness(model="iici")
+    proc, _ = launch_hello(h)
+    assert proc.system.addr_mask == 0xFFFFFFFF
+    assert proc.system.mem.r32(lowmem.Lo3Bytes) == 0x00FFFFFF
+
+
 def test_the_sound_buffer_is_out_of_the_way(harness):
     """Games write samples to SoundBase directly; it mustn't be low memory."""
     h = harness()

@@ -51,14 +51,26 @@ def _walk(src: Dir, dst, vol: Volume, times: dict | None = None) -> None:
 
 def write_volume(vol: Volume, path, size: int = 4 * 1024 * 1024,
                  bootable: bool = False) -> Path:
-    """Serialise a live volume to a raw HFS image at ``path``."""
+    """Serialise a live volume to a raw HFS image at ``path``.
+
+    The image is sized to fit the volume's contents, doubling from
+    ``size`` until machfs can hold everything: a volume an installer
+    has just filled (Adventure Creator's, at 4376K onto an 8MB disk)
+    does not fit the 4MB default."""
     target = Path(path)
-    out = machfs.Volume()
-    out.name = vol.name
-    out.crdate = vol.crdate
-    out.mddate = vol.mddate
-    _walk(vol.root, out, vol)
-    data = out.write(size=size, bootable=bootable)
+    while True:
+        out = machfs.Volume()
+        out.name = vol.name
+        out.crdate = vol.crdate
+        out.mddate = vol.mddate
+        _walk(vol.root, out, vol)
+        try:
+            data = out.write(size=size, bootable=bootable)
+            break
+        except machfs.OutOfSpaceError:
+            size *= 2
+            if size > 512 * 1024 * 1024:
+                raise
     target.write_bytes(data)
     return target
 

@@ -596,9 +596,14 @@ class Machine:
         # MacWrite won't print, quit or open a desk accessory while it's 0,
         # in case The Monkey would.
         mem.w16(lowmem.MonkeyLives, 0xFFFF)
-        # Lo3Bytes is how code is meant to learn the mask: $00FFFFFF
-        # in 24-bit mode, and all of it where addresses aren't stripped.
-        mem.w32(lowmem.Lo3Bytes, self.system.addr_mask)
+        # Lo3Bytes is always $00FFFFFF, in 32-bit mode too: it is the
+        # mask code (the ROM's own Resource Manager included) ANDs a
+        # reference entry's attributes-and-offset long with to get the
+        # 24-bit offset, and AppWare's _ResourceStub patch does exactly
+        # that.  Tying it to the addressing mode's mask left the
+        # attributes byte in the offset and every AppWare segment load
+        # read at a wild file position (eofErr).
+        mem.w32(lowmem.Lo3Bytes, 0x00FFFFFF)
         mem.w32(lowmem.MinusOne, 0xFFFFFFFF)
         mem.w32(lowmem.OneOne, 0x00010001)
         mem.w8(lowmem.CrsrCouple, 0xFF)
