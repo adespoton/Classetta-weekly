@@ -965,8 +965,11 @@ class FileSystem:
             self.boot = self.mount(vol.name, ImageStore(vol))
         else:
             self.boot = self.mount(BOOT_VOLUME, Store())
-        self.boot.crdate = BOOT_CREATED
-        self.system_folder = self.make_dir(self.boot.root, SYSTEM_FOLDER)
+        if boot_image is None:
+            self.boot.crdate = BOOT_CREATED
+        existing = self.boot.root.child(SYSTEM_FOLDER)
+        self.system_folder = (existing if isinstance(existing, Dir)
+                              else self.make_dir(self.boot.root, SYSTEM_FOLDER))
         self.boot.blessed = self.system_folder.cnid
         # The System Folder's working directory, the system's own: what
         # BootDrive holds (Inside Macintosh IV, the File Manager)
