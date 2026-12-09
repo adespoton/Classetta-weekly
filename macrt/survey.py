@@ -118,7 +118,8 @@ from .ui.display import ROW_BYTES, Display, DisplayConfig, row_bytes_ok
 OUTCOMES = ("running", "quit", "system error", "internal error", "faulted", "no code",
             "can't open", "timeout", "crashed")
 FIELDS = {"name", "file", "app", "model", "depth", "size", "row_bytes", "memory", "system",
-          "speed", "wait", "settle", "steps", "timeout", "trace", "outside_port_rect"}
+          "speed", "wait", "settle", "steps", "timeout", "trace", "outside_port_rect",
+          "boot_image", "dump_volume"}
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
 DEFAULT_WAIT = 6.0
 DIALOG_TEXT = 100           # characters of a dialog's text a report shows
@@ -325,6 +326,10 @@ def check_runs(data, base: Path) -> list[dict]:
         entry["file"] = [str(base / f) for f in files]
         if entry.get("system"):
             entry["system"] = str(base / entry["system"])
+        if entry.get("boot_image"):
+            entry["boot_image"] = str(base / entry["boot_image"])
+        if entry.get("dump_volume"):
+            entry["dump_volume"] = str(base / entry["dump_volume"])
         entry.setdefault("name", default_name(entry))
         if not NAME_RE.fullmatch(entry["name"]):
             raise ValueError(f"{where}: a name is letters, digits, _ . + -")
@@ -363,7 +368,7 @@ def one_argv(entry: dict, out: Path) -> list[str]:
     """The command line of `one` for entry, writing to out."""
     argv = [*entry["file"], "--out", str(out), "--model", entry["model"]]
     for key in ("app", "depth", "size", "row_bytes", "memory", "system", "speed", "wait",
-                "steps"):
+                "steps", "boot_image", "dump_volume"):
         if entry.get(key) not in (None, ""):
             argv += [f"--{key.replace('_', '-')}", str(entry[key])]
     if entry.get("settle"):
@@ -507,7 +512,7 @@ class Run:
             self.d = d = SurveyDisplay(self.seen, DisplayConfig(
                 host="screen", screen_size=size, system_file=system_file, speed=args.speed,
                 model=args.model, depth=args.depth, row_bytes=args.row_bytes, disks=disks,
-                sound=False))
+                sound=False, boot_image=getattr(args, "boot_image", None)))
         except (OSError, ValueError) as e:
             return self.finish("can't open", str(e))
         if args.outside_port_rect:
@@ -536,6 +541,12 @@ class Run:
                 self.step_errors.append(f"{step}: {e!r}")
             self.result["steps_done"] += 1
         self.wait(0.3)
+        if getattr(args, "dump_volume", None):
+            try:
+                from .dump_volume import write_volume
+                write_volume(d.system.files.boot, args.dump_volume)
+            except Exception as e:  # noqa: BLE001 - record, do not lose the run
+                self.step_errors.append(f"dump-volume: {e!r}")
         if not d.shutting_down:
             self.shoot(END_SHOT)
         result = self.finish()
@@ -1087,6 +1098,12 @@ def parse_args(argv=None):
     one.add_argument("--trace-traps", action="store_true")
     one.add_argument("--outside-port-rect", action="store_true",
                      help="note drawing that lands outside a port's portRect")
+    one.add_argument("--boot-image", metavar="IMAGE.dsk",
+                     help="load a disk image as the boot drive (Macintosh HD) instead "
+                          "of the empty startup disk, as macrt's --boot-image")
+    one.add_argument("--dump-volume", metavar="IMAGE.dsk",
+                     help="write the boot volume to a raw HFS disk image after the "
+                          "steps, as macrt's --dump-volume")
     report = sub.add_parser("report", help="sum up the runs in a folder again")
     report.add_argument("out")
     report.add_argument("--top", type=int, default=20,
