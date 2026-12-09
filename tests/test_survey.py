@@ -30,7 +30,13 @@ def test_steps_are_parsed_and_checked():
 
 @pytest.mark.parametrize("text", [
     "w", "w -1", "w 4000", "w x", "W", "W -1", "c 10", "c a,b", "d 1,2", "k", r"k a\q", "k a\\",
-    "K NoSuchKey", "C", "C qq", "s", "s end", "s a/b", "O now", "jump 1,2", "c10,20",
+    "K NoSuchKey", "C", "C qq", "s", "s end", "s failure", "s a/b", "O now", "jump 1,2", "c10,20",
+    "assert_pixel", "assert_pixel 1,2", "assert_pixel -1,2 #FF0000",
+    "assert_pixel 1,2 #GGGGGG", "assert_pixel 1,2 #FF0000,256",
+    "assert_pixel 1,2 #FF0000,1,2", "run_until_pixel 1,2 #FF0000,0,0",
+    "run_until_pixel 1,2 #FF0000,0,-1", "assert_memory_word", "assert_memory_word 3,1",
+    "assert_memory_word 2,65536", "assert_memory_word x,1", "assert_audio_during",
+    "assert_audio_during 0,1", "assert_audio_during 1,-1", "assert_audio_during 1,2,3",
 ])
 def test_a_step_that_isnt_one_is_refused(text):
     with pytest.raises(survey.StepError):
@@ -40,6 +46,25 @@ def test_a_step_that_isnt_one_is_refused(text):
 def test_steps_take_about_as_long_as_their_waits_and_typing():
     steps = survey.parse_steps("w 2;W 3;k abcd;K Up,1")
     assert survey.steps_time(steps) == pytest.approx(2 + 3 + 4 * survey.TYPING_PACE + 1 + 0.4)
+    steps = survey.parse_steps("run_until_pixel 1,2 #FF0000,4,6;assert_audio_during 2,10;"
+                               "assert_pixel 1,2 #FF0000")
+    assert survey.steps_time(steps) == pytest.approx(6 + 2 + 0.3)
+
+
+def test_assertion_steps_are_parsed():
+    steps = survey.parse_steps("assert_pixel 320,240 #FF0000;"
+                               "assert_pixel not 1,2 00ff00,8;"
+                               "run_until_pixel 3,4 #aabbcc,2,5;"
+                               "run_until_pixel 3,4 #aabbcc;"
+                               "assert_memory_word $10,0x2;"
+                               "assert_audio_during 1.5,10")
+    assert steps == [("assert_pixel", (320, 240), (255, 0, 0), 0, False),
+                     ("assert_pixel", (1, 2), (0, 255, 0), 8, True),
+                     ("run_until_pixel", (3, 4), (170, 187, 204), 2, 5.0, False),
+                     ("run_until_pixel", (3, 4), (170, 187, 204), 0,
+                      survey.DEFAULT_PIXEL_TIMEOUT, False),
+                     ("assert_memory_word", 16, 2),
+                     ("assert_audio_during", 1.5, 10)]
 
 
 # -- lists of runs -----------------------------------------------------------
@@ -92,6 +117,16 @@ def test_a_list_fills_in_each_runs_fields(tmp_path):
     ([{"file": "a", "settle": 1}], "settle is true or false"),
     ([{"file": "a", "outside_port_rect": "yes"}], "outside_port_rect is true or false"),
     ([{"file": "a", "steps": "c 1"}], "isn't a point"),
+    ([{"file": "a", "version": 2}], "version is 1"),
+    ([{"file": "a", "version": True}], "version is 1"),
+    ([{"file": "a", "clock": "wall"}], "clock is"),
+    ([{"file": "a", "steps": "assert_pixel 0,0 #000000"}], "strict run"),
+    ([{"file": "a", "steps": "run_until_pixel 0,0 #000000,0,5", "version": 1}], "strict run"),
+    ([{"file": "a", "reference": "ref"}], "strict run"),
+    ([{"file": "a", "reference": "ref", "reference_tolerance": 256,
+      "version": 1, "clock": "frontend_ticks"}], "reference_tolerance is 0 to 255"),
+    ([{"file": "a", "reference_tolerance": 4, "version": 1,
+      "clock": "frontend_ticks"}], "needs a reference"),
 ])
 def test_a_list_with_a_mistake_says_what_it_is(tmp_path, data, says):
     with pytest.raises(ValueError, match=says):
@@ -104,12 +139,271 @@ def test_a_list_that_isnt_json_says_so(tmp_path):
         survey.load_list(tmp_path / "list.json")
 
 
+# -- a fixed start time ------------------------------------------------------
+# 1990-01-01 00:00:00 and 12:00:00 as Mac seconds (since 1904).
+START_1990 = 2713996800
+
+
+def test_a_start_time_is_a_date_or_mac_seconds():
+    from macrt.toolbox.events import parse_start_time
+
+    assert parse_start_time("1990-01-01") == START_1990
+    assert parse_start_time("1990-01-01T12:00:00") == START_1990 + 12 * 3600
+    assert parse_start_time("1990-01-01 12:00") == START_1990 + 12 * 3600
+    assert parse_start_time(START_1990) == START_1990
+    assert parse_start_time(str(START_1990)) == START_1990
+    for bad in ("soon", "1990-13-01", "1990-01-01T25:00:00", "-1", 0x100000000):
+        with pytest.raises(ValueError, match="start time"):
+            parse_start_time(bad)
+
+
+def test_the_fixed_clock_counts_up_from_its_start_time():
+    from macrt.toolbox import events, files
+
+    events.set_start_time(START_1990)
+    try:
+        assert events.start_time() == START_1990
+        assert events.STARTUP_TICKS <= events.tick_count() < events.STARTUP_TICKS + 60
+        assert START_1990 <= events.mac_seconds() <= START_1990 + 1
+        assert abs(files.now() - events.mac_seconds()) <= 1
+        assert 0 <= events.microseconds() < 1_000_000
+        assert 0 < events.to_next_tick() <= 1
+    finally:
+        events.clear_start_time()
+
+
+def test_a_display_with_a_start_time_starts_its_clock_there(harness):
+    from macrt.toolbox import events
+
+    h = harness(start_time=START_1990)
+    try:
+        assert events.start_time() == START_1990
+        assert h.d.system.start_time == START_1990
+        assert START_1990 <= events.mac_seconds() <= START_1990 + 5
+        assert events.STARTUP_TICKS <= events.tick_count() < events.STARTUP_TICKS + 600
+    finally:
+        events.clear_start_time()
+
+
+def test_a_lists_start_time_is_checked_and_passed_on(tmp_path):
+    runs = survey.check_runs([{"file": "x.bin", "start_time": "1990-01-01T12:00:00"},
+                              {"file": "y.bin", "start_time": START_1990}], tmp_path)
+    assert [r["start_time"] for r in runs] == [START_1990 + 12 * 3600, START_1990]
+    assert survey.one_argv(runs[1], tmp_path / "out")[-2:] == ["--start-time", str(START_1990)]
+    with pytest.raises(ValueError, match="start_time"):
+        survey.check_runs([{"file": "x.bin", "start_time": "soon"}], tmp_path)
+    with pytest.raises(ValueError, match="start_time"):
+        survey.check_runs([{"file": "x.bin", "start_time": True}], tmp_path)
+
+
+def test_the_start_time_flag_parses():
+    one = survey.parse_args(["one", "x.bin", "--out", "o", "--start-time", "1990-01-01"])
+    assert one.start_time == START_1990
+    run = survey.parse_args(["run", "list.json", "--out", "o", "--start-time", "1990-01-01"])
+    assert run.start_time == START_1990
+    assert survey.parse_args(["one", "x.bin", "--out", "o"]).start_time is None
+    with pytest.raises(SystemExit):
+        survey.parse_args(["one", "x.bin", "--out", "o", "--start-time", "soon"])
+
+
+def test_the_demo_start_time_flag_parses():
+    from macrt.demo import parse_args
+
+    assert parse_args(["x.bin", "--start-time", "1990-01-01"]).start_time == START_1990
+    assert parse_args(["x.bin"]).start_time is None
+    with pytest.raises(SystemExit):
+        parse_args(["x.bin", "--start-time", "soon"])
+
+
+def test_a_strict_runs_version_clock_and_reference_are_checked_and_passed_on(tmp_path):
+    runs = survey.check_runs([{"file": "x.bin", "version": 1, "clock": "frontend_ticks",
+                               "steps": "run_until_pixel 0,0 #000000,0,5;s title",
+                               "reference": "ref", "reference_tolerance": 4},
+                              {"file": "y.bin", "version": 1, "clock": "frontend_ticks",
+                               "steps": "assert_pixel 0,0 #000000"}], tmp_path)
+    assert runs[0]["reference"] == str(tmp_path / "ref")
+    argv = survey.one_argv(runs[0], tmp_path / "out")
+    assert argv[-8:] == ["--version", "1", "--clock", "frontend_ticks",
+                         "--reference", str(tmp_path / "ref"),
+                         "--reference-tolerance", "4"]
+    # Defaults can declare the strict fields for every run in the list.
+    runs = survey.check_runs({"defaults": {"version": 1, "clock": "frontend_ticks"},
+                              "runs": [{"file": "x.bin", "steps": "assert_pixel 0,0 #000000"}]},
+                             tmp_path)
+    assert runs[0]["version"] == 1
+
+
+def test_the_strict_flags_on_one_are_checked():
+    steps = "assert_pixel 0,0 #000000"
+    good = survey.parse_args(["one", "x.bin", "--out", "o", "--steps", steps,
+                              "--version", "1", "--clock", "frontend_ticks"])
+    assert (good.version, good.clock) == (1, "frontend_ticks")
+    for argv in (["one", "x.bin", "--out", "o", "--steps", steps],
+                 ["one", "x.bin", "--out", "o", "--steps", steps, "--version", "2",
+                  "--clock", "frontend_ticks"],
+                 ["one", "x.bin", "--out", "o", "--steps", steps, "--version", "1",
+                  "--clock", "wall"],
+                 ["one", "x.bin", "--out", "o", "--reference-tolerance", "4"]):
+        with pytest.raises(SystemExit):
+            survey.parse_args(argv)
+    plain = survey.parse_args(["one", "x.bin", "--out", "o", "--steps", "w 1"])
+    assert plain.version is None and plain.clock is None and plain.reference is None
+
+
 def test_how_long_a_run_may_take():
     assert survey.time_limit({"timeout": 5}, 99) == 5
     assert survey.time_limit({}, 99) == 99
     assert survey.time_limit({"wait": 1, "steps": "w 3"}) == pytest.approx(
         1 + 3.1 + survey.SPARE_TIME)
     assert survey.time_limit({}) == pytest.approx(survey.DEFAULT_WAIT + survey.SPARE_TIME)
+
+
+# -- assertions --------------------------------------------------------------
+def coloured_screen(qapp, colour, w=64, h=48):
+    from PyQt6.QtWidgets import QWidget
+
+    screen = QWidget()
+    screen.setAutoFillBackground(True)
+    palette = screen.palette()
+    palette.setColor(screen.backgroundRole(), QColor(colour))
+    screen.setPalette(palette)
+    screen.resize(w, h)
+    screen.show()
+    qapp.processEvents()
+    return screen
+
+
+def fake_run(tmp_path, steps, screen=None, words=None, **extra):
+    """A Run on a fake Display: the screen widget, one live process, and a
+    memory holding words (address -> 16-bit value)."""
+    args = SimpleNamespace(out=str(tmp_path), steps=steps, file=None, app=None, model=None,
+                           **extra)
+    run = survey.Run(args)
+    mem = SimpleNamespace(r16=lambda a: (words or {})[a])
+    run.d = SimpleNamespace(screen_widget=screen,
+                            processes=[SimpleNamespace(windows=[], events=None)],
+                            system=SimpleNamespace(mem=mem, outside_port_rect=None),
+                            system_errors=[])
+    run.launched = time.monotonic()
+    return run
+
+
+def test_assert_pixel_and_run_until_pixel_read_the_screen(qapp, tmp_path):
+    screen = coloured_screen(qapp, "#808080")
+    run = fake_run(tmp_path, "assert_pixel 5,5 #808080", screen=screen)
+    try:
+        run.do(survey.parse_steps("assert_pixel 5,5 #808080")[0])
+        run.do(survey.parse_steps("assert_pixel 5,5 #7f7f7f,1")[0])
+        run.do(survey.parse_steps("assert_pixel not 5,5 #000000")[0])
+        run.do(survey.parse_steps("run_until_pixel 5,5 #808080,0,5")[0])
+        assert run.assertions == 3                      # the polls aren't assertions
+        with pytest.raises(survey.StepFailure):
+            run.do(survey.parse_steps("assert_pixel 5,5 #7F7F7F")[0])
+        with pytest.raises(survey.StepFailure):
+            run.do(survey.parse_steps("assert_pixel not 5,5 #808080")[0])
+        with pytest.raises(survey.StepFailure):
+            run.do(survey.parse_steps("assert_pixel 999,5 #808080")[0])
+        run.wait = lambda secs, settle=False: None      # poll without waiting
+        with pytest.raises(survey.StepFailure, match="after"):
+            run.do(survey.parse_steps("run_until_pixel 5,5 #FFFFFF,0,0.2")[0])
+    finally:
+        screen.close()
+
+
+def test_assert_memory_word_reads_the_guests_word(qapp, tmp_path):
+    run = fake_run(tmp_path, "", words={0x10: 0xBEEF})
+    run.do(survey.parse_steps("assert_memory_word $10,$BEEF")[0])
+    run.do(survey.parse_steps("assert_memory_word 16,48879")[0])
+    if run.audio is not None:
+        raise AssertionError("no audio step, no counter")
+    with pytest.raises(survey.StepFailure, match="expected"):
+        run.do(survey.parse_steps("assert_memory_word $10,$1")[0])
+    with pytest.raises(survey.StepFailure, match="can't be read"):
+        run.do(survey.parse_steps("assert_memory_word $20,$1")[0])
+    assert run.assertions == 4
+
+
+def test_assert_audio_during_counts_what_was_played(qapp, tmp_path):
+    run = fake_run(tmp_path, "assert_audio_during 1,10")
+    assert run.audio is not None
+
+    def heard_wait(secs, settle=False):
+        run.audio.frame(bytes([128, 0, 255, 128]) * 10)     # 20 non-silent
+
+    run.wait = heard_wait
+    run.do(survey.parse_steps("assert_audio_during 1,10")[0])
+    with pytest.raises(survey.StepFailure, match="non-silent"):
+        run.do(survey.parse_steps("assert_audio_during 1,500")[0])
+    quiet = fake_run(tmp_path, "assert_audio_during 1,1")
+    quiet.wait = lambda secs, settle=False: quiet.audio.frame(bytes([128]) * 370)
+    with pytest.raises(survey.StepFailure, match="0 non-silent"):
+        quiet.do(survey.parse_steps("assert_audio_during 1,1")[0])
+
+
+def test_a_failed_assertion_stops_the_steps_and_leaves_failure_shot(qapp, tmp_path):
+    screen = coloured_screen(qapp, "black")
+    run = fake_run(tmp_path, "w 1;assert_pixel 0,0 #FFFFFF;s after", screen=screen)
+    seen = []
+    real_do = run.do
+
+    def do(step):
+        seen.append(step[0])
+        real_do(step)
+
+    run.do = do
+    run.wait = lambda secs, settle=False: None
+    try:
+        run.run_steps()
+        result = run.finish()
+        assert seen == ["w", "assert_pixel"]            # nothing after the failure
+        assert result["outcome"] == "failed"
+        assert result["failed_step"] == 1               # zero-based
+        assert result["steps_done"] == 1
+        assert result["assertions"] == 1
+        assert "expected" in result["failure"]
+        assert result["screenshots"] == {}              # failure.png isn't a shot
+        assert QImage(str(tmp_path / "failure.png")).isNull() is False
+    finally:
+        screen.close()
+
+
+def test_a_reference_shot_must_match_exactly_within_its_tolerance(qapp, tmp_path):
+    screen = coloured_screen(qapp, "white")
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    image(64, 48).save(str(ref / "title.png"))
+    run = fake_run(tmp_path, "s title", screen=screen, reference=str(ref))
+    try:
+        run.shoot("title")                              # white on white
+        assert run.assertions == 1 and run.shots == {"title": "title.png"}
+        black = image(64, 48)
+        for x in range(64):
+            for y in range(48):
+                black.setPixelColor(x, y, QColor("black"))
+        black.save(str(ref / "title.png"))
+        with pytest.raises(survey.StepFailure, match="3072 pixels differ"):
+            run.shoot("title")
+        with pytest.raises(survey.StepFailure, match="no readable PNG"):
+            run.shoot("missing")
+        run.shoot("end")                                # no end reference, no check
+        assert run.assertions == 3
+    finally:
+        screen.close()
+
+
+def test_count_differing_counts_pixels_beyond_tolerance(tmp_path):
+    ref = tmp_path / "ref.png"
+    image(8, 8).save(str(ref))
+    shot = image(8, 8, [(1, 1), (2, 2)])
+    shot.setPixelColor(3, 3, QColor(255, 255, 250))
+    assert survey.count_differing(shot, ref) == 3
+    assert survey.count_differing(shot, ref, tolerance=5) == 2
+    assert survey.count_differing(shot, ref, tolerance=255) == 0
+    image(4, 4).save(str(ref))
+    with pytest.raises(survey.StepFailure, match="is 4x4"):
+        survey.count_differing(shot, ref)
+    with pytest.raises(survey.StepFailure, match="no readable PNG"):
+        survey.count_differing(shot, tmp_path / "none.png")
 
 
 # -- settled waits -----------------------------------------------------------

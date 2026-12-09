@@ -40,7 +40,7 @@ from .constants import kApplicationMenuID
 from .menus import MenuInfo
 from .memmgr import APPL_MASTERS, GZ_PROC, LOCKED, MIN_BLOCK, MORE_MAST, RESOURCE, Heap
 from .resources import UNWRITTEN, Item, ResourceManager, ResourceMap
-from .events import InputGlobals
+from .events import InputGlobals, set_start_time
 from .gdevice import Devices, PixMap
 from .screen import Screen
 from .pixels import rgb_value
@@ -341,6 +341,17 @@ def init_pack(rm: ResourceManager, n: int) -> None:
         finally:
             rm.SetResLoad(load)
             rm.error = err
+@dataclass
+class TrapPatch:
+    """One installed trap patch: the address the trap now vectors to, who
+    put it there (the INIT or application), the address it replaced (the
+    previous link in the chain), and whether it outlives the application
+    that installed it (a System INIT patch, kept in init_patches)."""
+
+    addr: int
+    owner: str | None
+    prev: int | None
+    permanent: bool = False
 
 
 class System:
@@ -349,7 +360,8 @@ class System:
                  disk_system: MacFile | None = None, disk_fonts: Sequence[MacFile] = (),
                  speed: float | None = None, model: str = "plus", sound: Sequence = (),
                  depth: int | None = None, row_bytes: int | None = None,
-                 boot_image: str | Path | None = None):
+                 boot_image: str | Path | None = None,
+                 start_time: int | None = None):
         """system_file: a real System file to use in place of macrt's own.
         disk_system: the System file on the disk the applications come
         from, whose fonts macrt's own adds (see _disk_fonts), and
@@ -364,7 +376,12 @@ class System:
         another in proportion to its bits a pixel, as if the screen's
         memory were that many pixels wider than shows (as few as a row
         needs, if not given), for a program that takes them to be so many
-        rather than asking."""
+        rather than asking.  start_time: Mac seconds (since 1904) the
+        guest clock starts at, restarting its ticks, instead of the
+        host's wall clock; None for the host's."""
+        if start_time is not None:
+            set_start_time(start_time)
+        self.start_time = start_time
         w, h = screen_size
         self.speed = speed
         self.sound = list(sound)
@@ -439,10 +456,14 @@ class System:
         # outside_port_rect): QuickDraw._outside_port_rect's.  None if not.
         self.outside_port_rect: dict[tuple, dict] | None = None
         self.gestalt_procs: dict[int, int] = {}         # NewGestalt selector -> 68k function
+        # Per-application preference overrides (macrt.prefs): selector ->
+        # (error, response), answered before the machine's own table for
+        # as long as the application they were read for is running.
+        self.gestalt_overrides: dict[int, tuple[int, int]] = {}
         # PPostEvent's event queue entries in the system heap, each with the
         # queue and event it was last given for: free once that's been got
         self.event_qels: dict[int, tuple] = {}
-        self.init_patches: dict[int, int] = {}          # trap key -> address: the INITs'
+        self.init_patches: dict[int, TrapPatch] = {}      # trap key -> patch: the INITs'
         self.extensions_off: set[str] = set()           # control panels to open without their INITs
         self.script_settings: dict[int, int] = {}       # SetEnvirons verb -> value
         self.kchr_cache = 0                             # GetEnvirons(smKCHRCache)'s copy

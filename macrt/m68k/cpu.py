@@ -122,7 +122,6 @@ wrecks them for a branch still to come (see sr).
 
 from __future__ import annotations
 
-import calendar
 import ctypes
 import logging
 import re
@@ -143,7 +142,7 @@ from unicorn.m68k_const import (UC_CPU_M68K_M68020, UC_CPU_M68K_M68030, UC_M68K_
 
 from ..memory import RAM, BusError
 from ..toolbox import lowmem
-from ..toolbox.events import tick_count, to_next_tick
+from ..toolbox.events import MAC_1904, mac_seconds, tick_count, to_next_tick
 from . import instructions
 from .cycles import RATE, cycles, untaken
 
@@ -175,7 +174,6 @@ TRACE_BITS = 0xC000
 T1 = 0x8000             # trace each instruction
 INTERRUPT_MASK = 0x0700
 VBL_LEVEL = 0x0100      # the vertical retrace interrupt's priority, in SR's mask
-MAC_1904 = 2082844800   # seconds from 1904-01-01 to 1970-01-01
 CCR_X, CCR_N, CCR_Z, CCR_V, CCR_C = 0x10, 0x08, 0x04, 0x02, 0x01
 
 # How the core keeps the condition codes (QEMU's CCOp): as flags, or as
@@ -597,7 +595,7 @@ class Event(NamedTuple):
 
 def mac_time() -> int:
     """Seconds since midnight, 1 January 1904, local time, like the Time global."""
-    return (calendar.timegm(time.localtime()) + MAC_1904) & 0xFFFFFFFF
+    return mac_seconds()
 
 
 def _core_calls(uc: Uc):
@@ -694,6 +692,11 @@ class CPU:
         uc.hook_add(UC_HOOK_TLB_FILL, self._tlb_fill)
         uc.hook_add(UC_HOOK_EDGE_GENERATED, self._translated)
         uc.hook_add(UC_HOOK_INTR, self._intr)
+        # The 68000 instruction cycles executed, counted per block while a
+        # rate is set: the instruction-budget counter, zero until the core
+        # runs paced.  The block hook itself is only added with a rate, so
+        # unthrottled runs keep their timing.
+        self.cycles = 0
         # The registers, as a copy of the core's state in _ctx, between
         # runs: a trap reads and writes a few, and each call to the core
         # for one is as long as copying it all (see _load).
@@ -1233,10 +1236,12 @@ class CPU:
         took = self._blocks.get(key)
         if took is None:
             took = self._blocks[key] = block_cycles(self.mem._b, addr & self.mask, size)
-        self._owed += took
+        self.cycles += took             # the 68000 instruction cycles executed, always counted
         rate = self._rate
-        if rate and self._owed * PACED >= rate:
-            self._pace(rate)
+        if rate:
+            self._owed += took
+            if self._owed * PACED >= rate:
+                self._pace(rate)
 
     def _pace(self, rate: int) -> None:
         """The cycles owed have run: wait until they're due.  Time lost to

@@ -20,7 +20,7 @@ from macrt.m68k import instructions
 from macrt.m68k.cpu import CPU
 from macrt.memory import RAM
 from macrt.toolbox import lowmem
-from macrt.toolbox.events import tick_count, to_next_tick
+from macrt.toolbox.events import STARTUP_TICKS, tick_count, to_next_tick
 
 SYSTEM_24 = SimpleNamespace(mmu_32_bit=False, addr_mask=0xFFFFFF)
 
@@ -177,6 +177,23 @@ def test_ticks_is_what_tick_count_says():
             time.sleep(0.3 / 60)
     finally:
         cpu.close()
+
+
+def test_a_fixed_start_time_sets_ticks_and_time_in_low_memory():
+    """With the guest clock fixed (a survey run's --start-time), a CPU
+    starts its Ticks at STARTUP_TICKS and its Time at that date."""
+    from macrt.toolbox import events
+
+    events.set_start_time(2713996800)      # 1990-01-01, as Mac seconds
+    try:
+        mem, cpu = machine()
+        try:
+            assert STARTUP_TICKS <= mem.r32(lowmem.Ticks) < STARTUP_TICKS + 60
+            assert 2713996800 <= mem.r32(lowmem.Time) <= 2713996800 + 1
+        finally:
+            cpu.close()
+    finally:
+        events.clear_start_time()
 
 
 MOVE_SR_D7_NOP = bytes.fromhex("40c7" "4e71")

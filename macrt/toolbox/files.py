@@ -63,6 +63,7 @@ from ..macfile import (APPLE_DOUBLE, APPLE_SINGLE, AS_DATA, AS_FINDER_INFO, AS_N
                        VolumeFolder, load_file, load_volume)
 from ..memory import from_mac, to_mac
 from . import lowmem
+from .events import mac_seconds
 
 if TYPE_CHECKING:
     from .lowmem import World
@@ -167,8 +168,9 @@ class FileError(Exception):
 
 
 def now() -> int:
-    """Seconds since 1904, local time, as the Mac keeps dates."""
-    return (calendar.timegm(time.localtime()) + MAC_1904) & 0xFFFFFFFF
+    """Seconds since 1904, local time, as the Mac keeps dates: the guest
+    clock's, fixed when a start time is set (toolbox.events)."""
+    return mac_seconds()
 
 
 def _host_date(t: float) -> int:
@@ -595,7 +597,7 @@ def _side_path(d: Path, name: str, side: str) -> Path:
 
 
 SIDES = ("namedfork", "._", ".AppleDouble", ".rsrc", ".rsrc/", "%")   # load_file's order
-RAW_SIDES = ("namedfork", ".rsrc/")
+RAW_SIDES = ("namedfork", ".rsrc", ".rsrc/", "%")                    # the resource fork is written raw
 
 
 def _entries(blob: bytes) -> dict[int, bytes] | None:
@@ -678,8 +680,13 @@ def _same(a: Path, b: Path) -> bool:
 class HostStore(Store):
     """A folder on the host: the volume's root."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, sidecar_style: str | None = None):
         self.root = self.source = Path(root).resolve()
+        # Where a plain file's resource fork (and Finder information) is
+        # written back: "._" (AppleDouble beside the file, the default),
+        # ".AppleDouble", "namedfork" (..namedfork/rsrc), ".rsrc" or "%"
+        # (Executor).  None keeps the file's detected side, else "._".
+        self.sidecar_style = sidecar_style
 
     def mount(self, vol: Volume) -> None:
         vol.root.scanned = False
@@ -793,7 +800,7 @@ class HostStore(Store):
             _write(p, bytes(rsrc))                  # a data fork has nowhere to go
         elif ref.form == "plain":
             _write(p, bytes(data))
-            side = ref.side or "._"
+            side = self.sidecar_style or ref.side or "._"
             sp = _side_path(p.parent, ref.name, side)
             self._inside(sp.parent)
             old = sp.read_bytes() if self._real_file(sp) else b""
@@ -1122,7 +1129,8 @@ class FileSystem:
         blocks = self._blocks(vol)
         self.mem.write(vol.dqe + 12, struct.pack(">HH", blocks & 0xFFFF, blocks >> 16))
 
-    def mount_folder(self, folder: VolumeFolder | HostFolder | MemoryFolder) -> Volume:
+    def mount_folder(self, folder: VolumeFolder | HostFolder | MemoryFolder,
+                     sidecar_style: str | None = None) -> Volume:
         """The volume a Folder's files are on, mounted the first time."""
         with self.lock:
             if isinstance(folder, VolumeFolder):
@@ -1131,7 +1139,7 @@ class FileSystem:
             elif isinstance(folder, HostFolder):
                 root = Path(folder.root.path).resolve()
                 source, make = root, lambda: (self._unused_name(mac_name(root.name or "Host")),
-                                              HostStore(root))
+                                              HostStore(root, sidecar_style=sidecar_style))
             else:
                 source, make = folder, lambda: ("Memory", FolderStore(folder))
             for vol in self.volumes + self.offline:

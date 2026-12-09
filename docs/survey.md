@@ -8,7 +8,9 @@ real software: a list of hundreds of titles, run before and after a
 change, shows what the change fixed and what it broke.
 
 - [A list of runs](#a-list-of-runs)
+- [A fixed clock](#a-fixed-clock)
 - [Steps](#steps)
+- [Strict runs: assertions and references](#strict-runs-assertions-and-references)
 - [Waiting until the screen settles](#waiting-until-the-screen-settles)
 - [Running the list](#running-the-list)
 - [What each run leaves](#what-each-run-leaves)
@@ -40,10 +42,54 @@ python -m macrt.survey run titles.json --out survey1 --jobs 4
 
 A run's fields are the command line's options: `file` (an application, a
 disk image or a list of them), `app`, `model`, `depth`, `size`,
-`row_bytes`, `memory`, `system`, `speed`, `settle`, `trace` and
-`outside_port_rect`. `name` is the run's folder in the output folder, by
+`row_bytes`, `memory`, `system`, `speed`, `start_time`, `version`, `clock`,
+`reference`, `reference_tolerance`, `settle`, `trace`, `saves`, `prefs`,
+`record_traps` and `outside_port_rect`. `name` is the run's folder in the
+output folder, by
 default the application's name. Paths are relative to the list's folder.
 `defaults` fills in what a run leaves out.
+
+## A fixed clock
+
+By default a run's Mac clock is the host's: the date and time it happens
+to run at, and ticks counted from whenever the run's process imported
+macrt. Two runs of the same title then see different dates, different
+file dates for anything they write, and different tick counts for the
+same wait. Sites that read the date to seed a random generator, or
+refuse to run after a date, come out differently each time.
+
+`"start_time"` fixes it: a date like `1990-01-01T12:00:00` (the Mac's
+wall-clock fields as they stand), or Mac seconds since 1904. The Mac's
+ticks restart at their usual startup value and count up from there in
+whole ticks, the Time global and file dates count up from the given
+moment, and `result.json` records the start time it ran with. Given the
+same start time and the same waits, a run sees the same dates and, to
+within the host's scheduling of a wait, the same ticks. `one` takes it
+as `--start-time`; `run` takes it too, for every run that doesn't say
+one of its own. Without it, everything is as it was.
+
+## Saves between runs
+
+`"saves": true` (or `one --saves`) runs a title against its
+content-addressed saves (see [Saves](running-apps.md#saves)): the saved
+files, keyed to the first file's SHA-256 in macrt's data folder, are
+restored over the volumes at launch and what the run changed is
+harvested back at its end. `result.json` then names the folder in
+`save_root`; a store that can't be opened is this run's error. Without
+it, a run's writes stay in memory and are lost, as before — which is
+what a survey of hundreds of titles wants.
+
+`"record_traps": "trace.jsonl"` (or `one --record-traps`) records every
+trap the application calls (word, program counter, kind) to a JSONL file,
+for later comparison with another run's trace through
+:mod:`macrt.trace`'s `TraceSink`.
+
+`"prefs": "macrt.prefs"` (or `one --prefs`) similarly runs a title under
+its per-application preferences (see
+[Preferences](running-apps.md#preferences)): its `SystemVersion` and
+Gestalt overrides apply at launch, and an alert requiring a newer system
+bumps the version in that file and restarts the run with the same
+operands. Without it, a run reads no preferences.
 
 ## Steps
 
@@ -61,10 +107,55 @@ Each run waits `wait` seconds after launching (6 by default), then does its
 | `C q` | Command-Q |
 | `s title` | save a screenshot, `title.png` |
 | `O` | OK the alert macrt shows for a system error |
+| `assert_pixel 320,240 #FF0000` | fail unless the pixel at h 320, v 240 is that colour (each channel within the optional `,TOL`), or is not (`assert_pixel not ...`) |
+| `run_until_pixel 320,240 #FF0000,8,10` | wait, polling that pixel, until it matches (tolerance 8), 10 seconds at most; fail then |
+| `assert_memory_word $1234,$ABCD` | fail unless the guest's 16-bit word at that address (decimal, `0x..` or `$..`; even) is that value |
+| `assert_audio_during 2,100` | play for 2 seconds; fail unless at least 100 samples differ from silence (128) |
 
 While one of macrt's own dialogs is up (Standard File's, an alert), `k`,
 `K` and `C` type into it, as the keyboard would, so `k Player 1\n` names a
 file in a Save dialog and saves it.
+
+## Strict runs: assertions and references
+
+A run that asserts, or compares screenshots against a reference, is a
+*strict* run, and says so: it must carry `version: 1` and
+`clock: "frontend_ticks"` (its own fields, or `defaults` for the list;
+`one` takes `--version` and `--clock`). Any other version or clock is an
+error, as an unknown field anywhere already is, so a mistyped or stale
+script stops the survey before anything runs instead of silently doing
+less. The clock is the count of frontend ticks (`w`, polls, waits) the
+run advances by; pair it with `start_time` (above) to pin the date too.
+Ordinary runs need neither field and behave as they always have.
+
+Assertions check the run as it stands and do not advance it
+(`assert_pixel`, `assert_memory_word`); `run_until_pixel` polls,
+advancing as a `w` would, and is how a script waits for a screen that
+appears when it is ready instead of after a guessed wait.
+`assert_audio_during SECS,MIN` advances while listening (the run turns
+its speaker on to count) and fails unless at least MIN samples in those
+SECS differ from silence. Colours are `#RRGGBB`, tolerances are per
+channel, 0 (the default) to 255.
+
+With `"reference": "refs"` (and optionally `"reference_tolerance": 8`),
+every named screenshot must have `refs/NAME.png`: same size, and every
+pixel within the tolerance a channel. `end.png` is compared only if
+`refs/end.png` exists. A missing, unreadable or different-sized
+reference fails the shot. References are only ever read: macrt never
+regenerates, updates or writes into the reference folder, so a changed
+screen fails until a person looks at it and replaces the reference
+themselves. (`compare`, below, is the survey-against-survey tool; a
+reference is the one comparison a script fails on.)
+
+A failed assertion or reference shot stops the steps there. The run
+leaves `failure.png` (the screen at that moment; `failure` is a reserved
+screenshot name), `result.json` gains `"failed_step"` (zero-based;
+`len(steps)` for a failing `end.png` reference), `"failure"` saying what
+differed, and `"assertions"`, how many assertions and reference
+comparisons were made. Its outcome is `failed`, `one` exits 1, and `run`
+exits 1 if any run failed (other outcomes, as before, do not change its
+exit). A passing strict run proves its assertions held; a run with no
+assertions and no reference proves only that it ran.
 
 ## Waiting until the screen settles
 
@@ -131,6 +222,7 @@ these:
 | --- | --- |
 | running | still running when the steps were done |
 | quit | quit by itself, or when told to |
+| failed | a strict run's assertion or reference comparison failed (see above) |
 | system error | stopped with a system error; `result.json` has its ID and message |
 | internal error | macrt itself failed: a bug in macrt, with a Python traceback |
 | faulted | its records broke macrt's drawing (a bad handle in a window record, say), so macrt stopped it |
@@ -215,7 +307,11 @@ python -m macrt.survey one "Disks/Dark Castle.dsk" --app "Dark Castle" \
 
 Its options are `--app`, `--model`, `--depth`, `--size`, `--row-bytes`,
 `--memory`, `--system`, `--speed`, `--wait`, `--settle`, `--steps`,
-`--trace-traps` and `--outside-port-rect`. It's the quickest way to
+`--trace-traps`, `--outside-port-rect`, `--start-time`, `--saves`,
+`--prefs`, `--record-traps`, and
+for a strict
+run `--version`, `--clock`, `--reference` and `--reference-tolerance`.
+It's the quickest way to
 look again at one title from a survey, or to try steps out before
 putting them in a list.
 

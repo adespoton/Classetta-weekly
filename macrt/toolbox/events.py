@@ -11,6 +11,8 @@ and keyboard, for programs that read it themselves.
 
 from __future__ import annotations
 
+import calendar
+import datetime
 import struct
 import threading
 import time
@@ -30,20 +32,102 @@ _T0 = time.monotonic()
 # would otherwise find it has only just begun: Castles Demo, while it was
 # under 180, ran past the end of a list of its own into its own records.
 STARTUP_TICKS = 60 * 60
+MAC_1904 = 2082844800       # seconds from 1904-01-01 to 1970-01-01
 # How often, in seconds, WaitNextEvent looks at where the mouse is while
 # it sleeps with a mouse region
 MOUSE_LOOK = 2 / 60
 
+# The guest clock's fixed epoch, when one is set (see set_start_time):
+# Mac seconds (since 1904) at the moment the clock was set, or None for
+# the host's wall clock, as macrt runs by default.  One clock serves the
+# process, so a Display with a start time sets it before anything runs
+# on it; a survey run is a process of its own, and gets exactly that.
+_START_TIME: int | None = None
+
+
+def _elapsed() -> float:
+    """Seconds since the guest clock's origin: whole steps of a tick
+    are what the guest reads (tick_count, mac_seconds), never this
+    in-between."""
+    return time.monotonic() - _T0
+
+
+def set_start_time(mac_secs: int) -> None:
+    """Fix the guest clock at mac_secs (Mac seconds since 1904) and
+    restart its ticks at STARTUP_TICKS: from now on TickCount, the Time
+    global and file dates count up from there in whole ticks, instead
+    of from the host's clock and whenever this module was imported.
+    Two runs given the same start time then see the same dates and,
+    for the same host waits, the same ticks."""
+    global _T0, _START_TIME
+    _T0 = time.monotonic()
+    _START_TIME = mac_secs & 0xFFFFFFFF
+
+
+def clear_start_time() -> None:
+    """Back to the host's wall clock (the tick origin stays where
+    set_start_time put it, so ticks never go backwards)."""
+    global _START_TIME
+    _START_TIME = None
+
+
+def start_time() -> int | None:
+    """The guest clock's fixed epoch in Mac seconds, or None."""
+    return _START_TIME
+
 
 def tick_count() -> int:
     """Ticks (1/60 s) since startup, like the TickCount trap."""
-    return STARTUP_TICKS + int((time.monotonic() - _T0) * 60)
+    return STARTUP_TICKS + int(_elapsed() * 60)
 
 
 def to_next_tick() -> float:
     """How long, in ticks, until the next tick."""
-    now = (time.monotonic() - _T0) * 60
+    now = _elapsed() * 60
     return int(now) + 1 - now
+
+
+def mac_seconds() -> int:
+    """Seconds since 1904, as the Time global and file dates keep them:
+    the fixed epoch plus whole elapsed seconds, or the host's local
+    wall clock when none is set."""
+    if _START_TIME is not None:
+        return (_START_TIME + int(_elapsed())) & 0xFFFFFFFF
+    return (calendar.timegm(time.localtime()) + MAC_1904) & 0xFFFFFFFF
+
+
+def microseconds() -> int:
+    """Microseconds since the guest clock's origin, for the
+    Microseconds trap: in step with tick_count, not the host's."""
+    return int(_elapsed() * 1_000_000)
+
+
+def parse_start_time(text: str | int) -> int:
+    """A start time as Mac seconds: a decimal count of Mac seconds, or
+    a date and time, 1990-01-01 or 1990-01-01T12:30:15, read as the
+    Mac's wall clock reads it (the fields as they stand, no zone)."""
+    if isinstance(text, int) and not isinstance(text, bool):
+        value = text
+    else:
+        text = str(text).strip()
+        if text.lstrip("-").isdigit():
+            value = int(text)
+        else:
+            fields = text.removesuffix("Z").replace("T", " ").split(" ")
+            try:
+                if len(fields) == 1:
+                    fields.append("0:0:0")
+                day, clock = fields
+                y, mo, d = (int(p) for p in day.split("-"))
+                h, mi, *rest = (int(p) for p in clock.split(":"))
+                moment = datetime.datetime(y, mo, d, h, mi, rest[0] if rest else 0)
+            except ValueError:
+                raise ValueError(f"{text!r} isn't a start time: a date like "
+                                 "1990-01-01T12:00:00, or Mac seconds") from None
+            value = calendar.timegm(moment.timetuple()) + MAC_1904
+    if not 0 <= value <= 0xFFFFFFFF:
+        raise ValueError(f"{text!r} isn't a start time macrt can keep")
+    return value
 
 
 class ProcessKilled(Exception):
