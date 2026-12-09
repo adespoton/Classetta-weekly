@@ -16,11 +16,14 @@ from .guest import Guest
 def inventory() -> dict:
     return {
         "cli_flags": [
-            "--list", "--view", "--filer", "--trace-traps", "--system",
+            "--list", "--view", "--filer", "--tree", "--trace-traps", "--system",
             "--inject", "--dump-volume", "--dump-all-volumes", "--app",
             "--memory", "--model", "--depth", "--no-sound", "--host",
             "--menubar", "--size", "--speed", "--row-bytes", "--classic-menus",
-            "--rainbow", "--single",
+            "--rainbow", "--single", "--start-time",
+            "--save-dir", "--import-saves", "--reset-preferences", "--prefs",
+            "--mount", "--mount-ro", "--mount-rw", "--sidecar-style",
+            "--trace-traps", "--record-traps",
         ],
         "guest_api": {
             "class": "macrt.guest.Guest",

@@ -510,19 +510,30 @@ python -m macrt FILE... [--app NAME]... [options]
 | --- | --- |
 | `--app NAME` | Picks the application on a disk image, by name or Mac path. A document's name launches the application that made it, with the document open (see [Opening a document](#opening-a-document)). Repeat it to run several. |
 | `--filer` | Shows a loose file in a Filer window instead of running it: the window lists the folder it's in (an encoding lists what it decodes to), so you can look through it rather than launch it. |
+| `--tree` | Browses disks and folders in the PlatterDex file manager window instead of classic Filer windows: tree view, column view, and the sidebar docks (Item information, Notes, Disk Usage), over the same live volume. Opening an item still runs it in the guest, through the usual Filer opening logic. |
 | `--list` | Lists the file's resources and exits. |
 | `--view` | Shows the application's menus, windows and dialogs from its resources, without running its code. Useful when the code won't run. |
 | `--trace-traps` | Logs every Toolbox and OS trap the application calls. |
+| `--record-traps FILE` | Records every trap the application calls (word, program counter, kind) to a JSONL file, for later comparison with :ref:`TraceSink <tracesink>`. See [Trap recording](#trap-recording). |
 | `--system FILE` | Uses a real System file, or a disk image holding one, in place of macrt's own small one. See below. |
 | `--inject FILE[:NAME]` | Copies a host file onto the boot volume, "Macintosh HD", before launching anything; the name after `:` is the Mac name. Repeat it to add several. This is the in-memory startup disk, so files injected here are visible to the application as ordinary files. |
 | `--dump-volume IMAGE.dsk` | Writes the boot volume to a raw HFS disk image when the application quits. Everything the application created or changed on "Macintosh HD" is included, so a disk image can be inspected with `disktracker`, mounted by macrt (`python -m macrt IMAGE.dsk --filer`) or opened in an emulator. |
-| `--boot-image IMAGE.dsk` | Loads a disk image into memory as the boot drive ("Macintosh HD") instead of the empty startup disk. Everything on the image — its System Folder, files and folders — is what the application sees when it starts. Changes stay in memory and are lost when macrt quits; use `--dump-volume` to save them. |
+| `--boot-image IMAGE.dsk` | Loads a disk image into memory as the boot drive ("Macintosh HD") instead of the empty startup disk. Everything on the image — its System Folder, files and folders — is what the application sees when it starts. Changes stay in memory; what the application changed is harvested into the first file's saves at shutdown (see [Saves](#saves)), and `--dump-volume` writes the whole disk out. |
 | `--host desktop` | Each Mac window is a window on your desktop, with one menu bar for the front application. This is the default. |
 | `--host screen` | Everything is drawn inside one window that is the Mac's screen. |
 | `--menubar global` | One menu bar, the front application's. This is the default. |
 | `--menubar window` | A menu bar under each window's title bar. |
 | `--size WxH` | The Mac screen's size, such as `512x342` or `640x480`. The default is your screen's size with `--host desktop`, and 640×480 with `--host screen`. |
 | `--speed N` | Runs 68k code at about N times a Mac Plus's speed, by the cycles its instructions would take a 68000. Games from 1984 time themselves by how fast the processor goes, and are unplayable at full speed; `--speed 1` is a Mac Plus. The Toolbox's routines, which macrt runs itself, aren't slowed, and above about 3 the counting can't keep up. The default is as fast as it goes. |
+| `--start-time TIME` | Starts the Mac's clock at TIME instead of the host's: a date like `1990-01-01T12:00:00`, or Mac seconds since 1904. Its ticks then count up from there in whole ticks, and file dates from there. |
+| `--save-dir` | Prints the title's save folder and exits, without launching anything: `saves/<SHA-256>` in macrt's data folder (`$MACRT_DATA_HOME`, else `$XDG_DATA_HOME/macrt`, else `~/.local/share/macrt`), keyed to the full SHA-256 of the first file named — so a renamed, moved or copied archive has the same folder, and an updated one a fresh, empty folder. See [Saves](#saves). |
+| `--prefs FILE` | Reads per-application preferences from FILE (default: `macrt.prefs` in macrt's data folder, read if it is there): a title's `SystemVersion` and Gestalt overrides apply at its launch, and an alert requiring a newer system saves that version to its section and restarts macrt with the same operands. See [Preferences](#preferences). |
+| `--sidecar-style STYLE` | Where a host-folder volume writes a plain file's resource fork back to the host: `._` (AppleDouble beside the file, the default), `.AppleDouble`, `.rsrc` (a bare `name.rsrc`) or `%` (Executor's raw `%name`). Only host-folder volumes use it; disk images keep their forks in memory. See [Sidecars](#sidecars). |
+| `--mount IMAGE.dsk` | Mounts a disk image as a read-write volume (repeatable; ROMAW-style mount discipline: never launch an executable from a mounted volume). |
+| `--mount-ro IMAGE.dsk` | Mounts a disk image read-only and locked (repeatable): the volume replies `vLckdErr` to guest writes. |
+| `--mount-rw IMAGE.dsk` | Mounts a disk image read-write (repeatable). Mounts are remembered in `macrt.prefs` under `[MountedImages]` and remounted at the next launch. |
+| `--import-saves DIR` | Copies the saved files in DIR into the title's save folder and exits, printing the folder. Nothing is overwritten: a saved file whose guest path is already saved (in any letter case) refuses the whole import before anything is written, and DIR itself is only read. |
+| `--reset-preferences` | Deletes the title's saved System Folder Preferences and exits; its other saves stay. For a title stuck on its first-run settings. |
 | `--memory K` | Gives the application K kilobytes of memory, in place of what its `SIZE` resource asks for, as the memory size in the Finder's Get Info does. A `SIZE` resource from before MultiFinder can ask for too little: the Finder of the time gave an application all the memory there was. A control panel runs in the memory of the program that hosts it, so its size goes to the application it launches from its own file, as After Dark 4.0's Demo does. |
 | `--no-sound` | Keeps the Mac's sound off your computer's speakers. See [Sound](#sound). |
 | `--record-sound FILE.wav` | Writes the Mac's sound to a WAV file as it plays, as well. |
@@ -686,14 +697,141 @@ application came from:
 | The application came from | What happens to files it writes |
 | --- | --- |
 | a folder on your computer | They're written into that folder. A file read as MacBinary or AppleSingle is written back the same way. Any other file is written as its data fork under its own name. Its resource fork, type and creator go in the side file it already had, such as `unar`'s `name.rsrc`, or for a new file in an AppleDouble `._name`. macrt reads all of these back the next time. Symbolic links in the folder aren't followed: applications don't see what they lead to, and nothing is read or written through one. A side file that isn't the file's own, such as a `name.rsrc` that is a file of its own, is left alone. |
-| a disk image | The changes are kept in memory and lost when macrt quits. The image file itself is never changed. A CD's image takes no changes at all (see [CD-ROM images](#cd-rom-images)). |
+| a disk image | The changes are kept in memory, and the files the application changed are kept as its saves (see [Saves](#saves)) when macrt quits. The image file itself is never changed. A CD's image takes no changes at all (see [CD-ROM images](#cd-rom-images)). |
 
 A BinHex file is text, not a Mac file, so macrt treats it as locked. Some
 applications keep their settings in their own resource fork, and can't
 save them while they run from a `.hqx`. Unpack it with `unar` first.
 
 Applications also see a startup disk called **Macintosh HD** with a System
-Folder. Preferences files they write there last only until macrt quits.
+Folder. Preferences they write there are kept as saves (below), so they
+last from one run to the next.
+
+#### Saves
+
+What an application saves on a disk image, or on Macintosh HD, would
+otherwise be lost when macrt quits. Instead macrt keeps it in a
+*content-addressed* save folder, keyed to the archive file's bytes: the
+full SHA-256 of the first file you name. Renaming, moving or copying the
+archive finds the same saves; updating it finds none, until you import
+the old folder (below). A folder on your computer needs no saves: its
+files are written through to it directly, as the table above says.
+
+```
+~/.local/share/macrt/saves/<SHA-256 of the archive>/
+    manifest.json                 the store: version, the hash, the names
+                                  the archive has had, what was imported
+    Macintosh HD/Pilots/Rick/metadata.json
+    Macintosh HD/Pilots/Rick/data.fork
+    Macintosh HD/Pilots/Rick/resource.fork
+```
+
+Each saved file keeps both forks and its type, creator, Finder flags and
+dates in its `metadata.json`. At launch the saves are restored over the
+volumes before anything runs; the volumes are fingerprinted first, so
+at shutdown only what the run changed is kept — a new file, a changed
+one, a save the application deleted — and the archive's own untouched
+files are never copied into the folder. There is no periodic saving:
+the harvest is the final flush at shutdown, after the applications quit
+(an application may save on its way out).
+
+```sh
+python -m macrt Game.bin --save-dir                # where its saves live; exits
+python -m macrt Game.bin --reset-preferences       # forget its System Folder prefs
+python -m macrt Game2.bin --import-saves <folder>  # bring <folder>'s saves over
+```
+
+`--import-saves` never overwrites: if any saved file's guest path is
+already in the Game2 folder, the import is refused whole, before
+anything is written, and the folder it reads is left untouched. A
+survey run opts in with `"saves": true` (or `one --saves`); its
+`result.json` then names the folder in `save_root`.
+
+### Preferences
+
+Some titles need the machine to describe itself differently: a system
+version they refuse below, a Gestalt selector macrt answers differently
+(or not at all). Per-application preferences say so, ROMAW-style, in an
+INI file keyed by file type and creator:
+
+```ini
+[Defaults]
+SystemVersion=7.5.5
+
+[APPL.HELO]
+SystemVersion=7.0.1
+Gestalt('fs  ')={0,1};
+Rule000000=Version(0x0700):0x0755{Gestalt('scri')={0,9};};
+Rule000001=CRC('CODE',1):0xA915{Gestalt('vers')={0,3};};
+```
+
+`[Defaults]` applies first, then the title's own section, in file
+order. A component that can't be written as four printable characters
+uses `0x` and eight hex digits (`[APPL.0x4a465b33]`); section names are
+case sensitive, and `//` comments run to the end of the line.
+
+Two kinds of statement do anything here. `SystemVersion=x.y.z` (or a
+hex word like `0x0755`) is the system version Gestalt, SysEnvirons and
+the SysVersion global report while the title runs. `Gestalt('fs  ')={0,1};`
+answers one selector with the given error and response — quoted four
+characters, or `0x` with eight hex digits; `1` or `0x1234`. A title's
+own NewGestalt still wins over a preference. Conditional
+`RuleNNNNNN=` statements run their `{...}` when the condition holds:
+`Version(lo):hi` against the version in force at that point (0 is no
+bound), or `CRC('TYPE',id):0xNNNN` when the named resource's CRC-16
+(a missing resource counts as 0) equals the value. Other keys are kept
+and do nothing here.
+
+```sh
+python -m macrt Game.bin                    # reads macrt.prefs in the data folder
+python -m macrt Game.bin --prefs mine.prefs # reads that file instead
+```
+
+Preferences are in force from the title's first instruction until it
+exits, then the machine's own answers come back; with several titles
+running, the most recently launched one's preferences are the ones in
+force. An alert that says which system a title requires ("requires
+System 7.5 or later") is recognised before it is shown: when the
+version is newer than the one in force and no newer than System 7.6.1,
+macrt writes `SystemVersion` into the title's section and restarts
+with the same command line, so the title relaunches reporting that
+system. A survey run opts in per run with `"prefs": "macrt.prefs"` (or
+`one --prefs`); without it, a run reads no preferences and never bumps.
+
+### Mounting disk images
+
+A disk image can be kept in a drive as a data volume without letting an
+application on it run:
+
+```sh
+python -m macrt App.bin --mount-ro Disk.dsk   # read-only, locked
+python -m macrt App.bin --mount-rw Disk.dsk   # read-write
+python -m macrt App.bin --mount Disk.dsk      # read-write (same as --mount-rw)
+```
+
+`--mount-ro` locks the volume against guest writes (a locked volume
+replies `vLckdErr` to anything that tries to change it), and macrt never
+launches an executable from a mounted volume — it's a drive, not a
+startup disk. Mounts are repeatable and are remembered in `macrt.prefs`
+under `[MountedImages]` (`Count`, `ImageN`, `ModeN`), so the same set is
+mounted on the next launch; an explicit `--mount-ro`/`--mount-rw`
+overrides a remembered mode for the same image.
+
+### Sidecars
+
+A host folder's files keep their Macintosh resource fork and Finder
+information in a sidecar beside the data-fork file. macrt reads any of
+the common forms (AppleDouble `._name`, `.AppleDouble/name`, a bare
+`name.rsrc`, Executor's `%name`, or macOS's `..namedfork/rsrc`) when it
+lists the folder, and writes changes back the same way.
+
+`--sidecar-style STYLE` picks the form a host-folder volume uses when it
+writes a file's resource fork back: `._` (AppleDouble beside the file,
+the default), `.AppleDouble`, `.rsrc` (a bare `name.rsrc`) or `%`
+(Executor's raw `%name`). The macOS `..namedfork/rsrc` form is still
+read when it's present, but it can't be written to an ordinary host
+folder, so it isn't offered as a write style. Disk images keep their
+forks in memory, so this only matters for host folders.
 
 ### Printing
 
@@ -1182,6 +1320,22 @@ what they wait on beyond it isn't there yet.
   ```
   macrt: Fly Swatter: FP68K FMULS at $1033F6
   macrt: Microsoft Excel: IUMagString at $1193A6
+  ```
+- `--record-traps FILE` records every trap the application calls (word, program
+  counter, kind) to a JSONL file.  Record a title once, then run it again and
+  compare the two files with :mod:`macrt.trace`'s :class:`TraceSink`; any trap
+  whose word, address or kind differs is a regression in trap handling:
+
+  ```
+  python -m macrt App.bin --record-traps run1.jsonl
+  python -m macrt App.bin --record-traps run2.jsonl
+  python - <<'EOF'
+  from macrt.trace import TraceSink
+  a = TraceSink.load("run1.jsonl")
+  b = TraceSink.load("run2.jsonl")
+  for d in a.compare(b):
+      print(d["index"], d["this"], d["other"])
+  EOF
   ```
 - `--view` shows the application's menus, windows and dialogs from its
   resources without running any code. If you mainly want to see what an

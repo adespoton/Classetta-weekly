@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox, QVBoxLayout,
 
 from ..m68k.segload import Layout
 from ..m68k.sound import WaveFile
-from ..macfile import Folder, MacFile, VolumeFolder, fonts_beside, system_on
+from ..macfile import Folder, MacFile, VolumeFolder, fonts_beside, load_volume, system_on
 from ..process import GuestMain, Process
 from ..toolbox.api import Toolbox
 from ..toolbox import cursors
@@ -68,6 +68,9 @@ from .window import AppBarWindow, MacWindowView
 HOSTS = ("desktop", "screen")
 MENU_BARS = ("global", "window")
 ROW_BYTES = "row-bytes is an even number of bytes, less than 16384"
+# Where a host-folder volume writes a plain file's resource fork back:
+# the _side_path keys in macrt.toolbox.files.
+_SIDECAR_STYLES = ("._", ".AppleDouble", ".rsrc", ".rsrc/", "%")
 
 
 def row_bytes_ok(n: int) -> bool:
@@ -91,12 +94,33 @@ class DisplayConfig:
     sound: bool = False                          # play the Mac's sound on the host's output
     record_sound: str | None = None              # and write it to this WAV file
     boot_image: str | None = None                # a disk image to load as the boot drive
+    tree: bool = False                           # Platterdex tree/column window instead of a Filer window
+    start_time: int | None = None               # Mac seconds the guest clock starts at; None: the host's
+    save_root: str | None = None                # a content-addressed saves folder to restore at launch
+                                                # and harvest at shutdown (macrt.saves); None: none
+    prefs: str | None = None                    # a per-application preferences file (macrt.prefs)
+                                                # whose SystemVersion and Gestalt overrides apply at
+                                                # each launch; None: no preferences, no auto-bump
+    mounts: list[tuple[str, str]] = field(default_factory=list)
+                                                # (image path, "ro"|"rw") volumes mounted with --mount,
+                                                # remembered in macrt.prefs; a read-only one is locked
+                                                # against guest writes, and nothing launches from it
+    sidecar_style: str | None = None            # where a host-folder volume writes a plain file's
+                                                # resource fork back: "._" (AppleDouble beside the file,
+                                                # the default), ".AppleDouble", "namedfork"
+                                                # (..namedfork/rsrc), ".rsrc" or "%" (Executor);
+                                                # None: keep the file's detected side, else "._"
+    record: str | None = None                   # if set, every trap the guest calls is recorded
+                                                # (word, program counter, kind) to this JSONL file
+                                                # for TraceSink comparison
 
     def __post_init__(self):
         if self.host not in HOSTS:
             raise ValueError(f"host must be one of {HOSTS}")
         if self.menu_bar not in MENU_BARS:
             raise ValueError(f"menu_bar must be one of {MENU_BARS}")
+        if self.sidecar_style is not None and self.sidecar_style not in _SIDECAR_STYLES:
+            raise ValueError(f"sidecar_style must be one of {sorted(_SIDECAR_STYLES)}")
 
 
 class InputState:
@@ -272,9 +296,54 @@ class Display(QObject):
                              speed=self.config.speed, model=self.config.model,
                              sound=self.sound, depth=self.config.depth,
                              row_bytes=self.config.row_bytes,
-                             boot_image=self.config.boot_image)
+                             boot_image=self.config.boot_image,
+                             start_time=self.config.start_time)
         for disk in disks:
-            self.system.files.mount_folder(VolumeFolder(disk))
+            self.system.files.mount_folder(VolumeFolder(disk),
+                                           sidecar_style=self.config.sidecar_style)
+        # The title's saved files, restored over the volumes before anything
+        # launches; harvested again at shutdown (flush_saves).  A store that
+        # can't be read leaves the machine as it was, noted, not failed.
+        self.saves = None
+        if self.config.save_root:
+            from ..saves import SaveStore
+            self.saves = SaveStore(self.config.save_root)
+            try:
+                restored = self.saves.restore(self.system.files)
+            except Exception:  # noqa: BLE001 - saves are kept or not; the machine runs either way
+                traceback.print_exc()
+                print(f"macrt: could not restore saves from {self.config.save_root}; "
+                      "continuing without them", file=sys.stderr)
+                self.saves = None
+            else:
+                if restored:
+                    print(f"macrt: restored {restored} saved file(s) from "
+                          f"{self.config.save_root}")
+        # Per-application preferences (macrt.prefs), if a file was named:
+        # read once here, applied at each launch (launch), and the file an
+        # auto-bumped SystemVersion is written back to.  A file that can't
+        # be read leaves the machine as it was, noted, not failed.
+        self.prefs = None
+        self._system_bumped = False
+        if self.config.prefs:
+            from ..prefs import Prefs
+            self.prefs = Prefs.load(self.config.prefs)
+            for error in self.prefs.errors:
+                print(f"macrt: ignoring preference line: {error}", file=sys.stderr)
+        # Remembered / CLI mounts (macrt.prefs [MountedImages] and --mount*).
+        # A read-only mount is locked against guest writes; nothing launches
+        # from a mounted volume (that refusal happens in demo.open_targets).
+        for image, mode in self.config.mounts:
+            try:
+                volume = self.system.files.mount_folder(VolumeFolder(load_volume(image)))
+            except Exception as e:  # noqa: BLE001 - one bad mount must not stop the rest
+                print(f"macrt: could not mount {image}: {e}", file=sys.stderr)
+                continue
+            if mode == "ro":
+                volume.locked = True
+                print(f"macrt: mounted {image} read-only and locked")
+            else:
+                print(f"macrt: mounted {image} read-write")
         # The window and the application-wide filter come once nothing
         # above can fail: left behind for the garbage collector, the window
         # is destroyed under the filter, and that takes the host down.
@@ -317,8 +386,80 @@ class Display(QObject):
         if self.global_bar is not None:
             self.global_bar.show()
 
+    def _apply_preferences(self, app: MacFile):
+        """Put app's preferences (macrt.prefs) in force: its SystemVersion
+        and Gestalt overrides, for as long as it runs.  The state before
+        and after, for _restore_preferences to undo; None when the title
+        has no preferences that change anything."""
+        if self.prefs is None:
+            return None
+        try:
+            rsrc = app.rsrc or b""
+        except Exception:  # noqa: BLE001 - an unreadable fork matches no CRC rule
+            rsrc = b""
+        settings = self.prefs.for_app(app.type, app.creator, rsrc, self.system.version)
+        if settings.version is None and not settings.gestalt:
+            return None
+        with self.system.lock:
+            before = (self.system.version, dict(self.system.gestalt_overrides))
+            if settings.version is not None:
+                self.system.version = settings.version
+            if settings.gestalt:
+                self.system.gestalt_overrides = dict(settings.gestalt)
+            after = (self.system.version, dict(self.system.gestalt_overrides))
+        from ..prefs import format_version
+        notes = []
+        if settings.version is not None:
+            notes.append(f"System {format_version(settings.version)}")
+        if settings.gestalt:
+            notes.append(f"{len(settings.gestalt)} Gestalt override(s)")
+        print(f"macrt: {app.name}: preferences in force: {', '.join(notes)}")
+        return before, after
+
+    def _restore_preferences(self, applied) -> None:
+        """Undo _apply_preferences when its application exits — unless a
+        later launch has since put its own in force (then that one owns
+        the machine's answers, and this restore stands down)."""
+        if not applied:
+            return
+        before, after = applied
+        with self.system.lock:
+            if (self.system.version, self.system.gestalt_overrides) == after:
+                self.system.version, self.system.gestalt_overrides = before
+
+    def require_system_version(self, proc: Process, required: int) -> bool:
+        """An alert of proc's application says it requires System
+        `required` (macrt.prefs.required_version_in).  When that is a
+        system macrt can honestly report and newer than the one in
+        force: write it into the application's preferences section,
+        mark this display for restart, and shut down so the caller
+        relaunches with the same operands and the new version in
+        force.  True when a restart was arranged."""
+        from ..prefs import BUMP_MAX, format_version, set_system_version
+        if self.prefs is None or self._system_bumped or getattr(proc, "app", None) is None:
+            return False
+        if not 0 < required <= BUMP_MAX or required <= self.system.version:
+            return False
+        app = proc.app
+        try:
+            set_system_version(self.config.prefs, app.type, app.creator, required)
+        except OSError as e:
+            print(f"macrt: {app.name} requires System {format_version(required)}, but "
+                  f"{self.config.prefs} could not be written ({e}); not restarting",
+                  file=sys.stderr)
+            return False
+        self._system_bumped = True
+        with self.system.lock:
+            self.system.version = required
+        self.restarting = True
+        print(f"macrt: {app.name} requires System {format_version(required)}: saved to "
+              f"{self.config.prefs} and restarting")
+        self.bridge.post(lambda: self.shutdown(quit_app=False))
+        return True
+
     def launch(self, name: str, main: GuestMain | None, app: MacFile | None = None,
                folder: Folder | None = None, trace: bool = False,
+               record: str | None = None,
                page_option: int = 0, memory: int | None = None,
                as_panel: bool = True, code0: Layout | None = None,
                finder_info: bytes | None = None) -> Process:
@@ -337,12 +478,23 @@ class Display(QObject):
             if memory:
                 self.memory_sizes[app.key] = memory
             memory = self.memory_sizes.get(app.key)
-        proc = Process(self.system, name, main,
-                       EventQueue(lambda: (self.system.input.position, self.input.modifiers)),
-                       app=app, folder=folder, page_option=page_option, memory=memory,
-                       as_panel=as_panel, code0=code0, finder_info=finder_info)
+        # Before the process (and its thread) exists: its preferences are
+        # in force from its first instruction, low-memory SysVersion too.
+        applied = self._apply_preferences(app) if app is not None else None
+        try:
+            proc = Process(self.system, name, main,
+                           EventQueue(lambda: (self.system.input.position, self.input.modifiers)),
+                           app=app, folder=folder, page_option=page_option, memory=memory,
+                           as_panel=as_panel, code0=code0, finder_info=finder_info)
+        except BaseException:
+            self._restore_preferences(applied)   # never launched: nothing keeps its answers
+            raise
+        proc.prefs_applied = applied
         if proc.runner is not None:
             proc.runner.trace = trace
+            if record is not None:
+                from ..trace import TraceRecorder
+                proc.runner.recorder = TraceRecorder(record)
         self.launch_order.append(proc)
         self.processes.append(proc)
         self.switch_to(proc)
@@ -375,6 +527,25 @@ class Display(QObject):
             outputs.append(WaveFile(self.config.record_sound))
         return outputs
 
+    def flush_saves(self) -> None:
+        """Harvest the saves: flush every volume's changed files to their
+        stores, then persist what moved into the save folder (and remove
+        saves the guest deleted).  Never raises: a save that can't be kept
+        is noted, and the rest of shutdown goes on."""
+        if self.saves is None:
+            return
+        try:
+            fs = self.system.files
+            with fs.lock:
+                for vol in list(fs.volumes):
+                    try:
+                        fs.flush_volume(vol)
+                    except Exception:  # noqa: BLE001 - one volume's flush mustn't stop the rest
+                        traceback.print_exc()
+            self.saves.sync(fs)
+        except Exception:  # noqa: BLE001 - see above: noted, not fatal
+            traceback.print_exc()
+
     def shutdown(self, quit_app: bool = True) -> None:
         """Close every window, ask each application to quit, and only
         then let the Qt application go.  An application whose quit
@@ -405,6 +576,7 @@ class Display(QObject):
                 proc.quit()
             except Exception:  # noqa: BLE001 - one app's failure must not skip the rest
                 traceback.print_exc()
+        self.flush_saves()          # after the quits: an app may save on its way out
         if quit_app:
             app.quit()
 
@@ -531,6 +703,7 @@ class Display(QObject):
     def _process_exited(self, proc: Process) -> None:
         if proc not in self.processes:
             return
+        self._restore_preferences(getattr(proc, "prefs_applied", None))
         if self.tracker is not None and self.tracker.owner is proc:
             self.tracker.cancel()                   # nothing waits for it now
         was_front = self.front_process is proc
@@ -539,6 +712,9 @@ class Display(QObject):
         with self.system.lock:
             proc.windows.clear()
             proc.close()
+        recorder = getattr(proc.runner, "recorder", None) if proc.runner is not None else None
+        if recorder is not None:
+            recorder.save()             # the trap trace this process made
         bar = self.app_bars.pop(proc, None)
         if bar is not None:
             self._retire(bar)
@@ -751,7 +927,18 @@ class Display(QObject):
                 win.show()
                 self.filer_front(win)
                 return win
-        win = FilerWindow(self, volume, path, options, parent=self.screen_widget)
+        win = None
+        if self.config.tree:
+            try:
+                from .tree_filer import TreeFilerWindow
+            except ImportError as e:      # Platterdex not installed: browse classically
+                print(f"macrt: --tree unavailable ({e}); using a Filer window",
+                      file=sys.stderr)
+            else:
+                win = TreeFilerWindow(self, volume, path, options,
+                                      parent=self.screen_widget)
+        if win is None:
+            win = FilerWindow(self, volume, path, options, parent=self.screen_widget)
         self.filer_windows.append(win)
         i = len(self.filer_windows) - 1
         w, h = self.size

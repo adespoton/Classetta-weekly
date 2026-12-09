@@ -12,6 +12,7 @@ Or run a real 68k application instead (see docs/running-apps.md):
 
     python -m macrt App.bin                  # MacBinary, BinHex, AppleDouble…
     python -m macrt Disk.dsk                 # a Filer window; double-click to run
+    python -m macrt Disk.dsk --tree          # the PlatterDex tree/column window instead
     python -m macrt "System 6.0.8.dsk" --app TeachText
     python -m macrt One.bin Two.hqx          # several, side by side
     python -m macrt App.hqx --list           # just list its resources
@@ -22,6 +23,7 @@ Or run a real 68k application instead (see docs/running-apps.md):
     python -m macrt App.bin --inject doc.txt:Note.txt --dump-volume out.dsk
                                               # put a file on Macintosh HD and
                                               # save that disk when the app quits
+    python -m macrt App.bin --save-dir        # print where App's saves live, and exit
 """
 
 from __future__ import annotations
@@ -43,10 +45,12 @@ from .m68k.segload import has_code, why_no_code
 from .macfile import (ArchiveFolder, ContainerFolder, HostFolder, MacFile, alias_open,
                       archive_entries, archive_file, container_kind, is_alias,
                       is_control_panel, launch_target, open_application, open_disks)
+from .prefs import (MOUNT_RO, MOUNT_RW, default_prefs_path, read_mounts, write_mounts)
 from .resfork import is_fork
 from .toolbox import constants as k
 from .toolbox.api import Toolbox
 from .toolbox.system import MODELS
+from .toolbox.events import parse_start_time
 from .toolbox.types import Rect
 from .ui.display import ROW_BYTES, Display, DisplayConfig, row_bytes_ok
 from .ui.filer import FilerOptions
@@ -326,8 +330,16 @@ def parse_args(argv=None):
                          "resources instead of running its code")
     ap.add_argument("--filer", action="store_true",
                     help="show a file in a Filer window instead of running it")
+    ap.add_argument("--tree", action="store_true",
+                    help="browse disks and folders in the PlatterDex tree/column "
+                         "window (with its sidebar docks) instead of classic Filer "
+                         "windows; opening an item still runs it in the guest")
     ap.add_argument("--trace-traps", action="store_true",
                     help="log every Toolbox and OS trap the application calls")
+    ap.add_argument("--record-traps", metavar="FILE.jsonl",
+                    help="record every trap the application calls to a JSONL "
+                         "file (word, program counter, kind), for replay "
+                         "comparison with TraceSink")
     ap.add_argument("--system", metavar="FILE",
                     help="a real System file, or a disk image holding one, in place of the "
                          "built-in empty one")
@@ -342,6 +354,39 @@ def parse_args(argv=None):
                     help="load a disk image into memory as the boot drive (Macintosh HD) "
                          "instead of the empty startup disk; its contents are the system "
                          "and everything the application sees on the boot volume")
+    ap.add_argument("--start-time", metavar="TIME",
+                    help="start the Mac's clock at TIME instead of the host's: a date "
+                         "like 1990-01-01T12:00:00, or Mac seconds since 1904; its ticks "
+                         "then count up from there in whole ticks")
+    ap.add_argument("--prefs", metavar="FILE",
+                    help="per-application preferences to read (macrt.prefs): SystemVersion "
+                         "and Gestalt overrides by [APPL.type.creator] section, applied at "
+                         "each launch; an alert requiring a newer system saves that version "
+                         "here and restarts (default: macrt.prefs in macrt's data folder)")
+    ap.add_argument("--mount", action="append", default=[], metavar="IMAGE.dsk",
+                    help="mount a disk image read-write (repeatable; ROMAW-style mount "
+                         "discipline: never launch an executable from a mounted volume)")
+    ap.add_argument("--mount-ro", action="append", default=[], metavar="IMAGE.dsk",
+                    help="mount a disk image read-only and locked (repeatable)")
+    ap.add_argument("--mount-rw", action="append", default=[], metavar="IMAGE.dsk",
+                    help="mount a disk image read-write (repeatable)")
+    ap.add_argument("--sidecar-style", metavar="STYLE",
+                    help="where a host-folder volume writes a plain file's resource fork back: "
+                         "._ (AppleDouble beside the file, the default), .AppleDouble, .rsrc or "
+                         "% (Executor).  Only host-folder volumes use it; disk images keep their "
+                         "forks in memory.")
+    save_modes = ap.add_mutually_exclusive_group()
+    save_modes.add_argument("--save-dir", action="store_true",
+                            help="print the title's save folder — saves/<SHA-256 of the "
+                                 "archive file> in macrt's data folder — and exit, without "
+                                 "launching anything")
+    save_modes.add_argument("--import-saves", metavar="DIR",
+                            help="copy the saved files in DIR into the title's save "
+                                 "folder, refusing any that would overwrite one already "
+                                 "there; print the folder and exit (DIR is only read)")
+    save_modes.add_argument("--reset-preferences", action="store_true",
+                            help="delete the title's saved System Folder Preferences, "
+                                 "then exit; its other saves stay")
     args = ap.parse_args(argv)
     if args.memory is not None and args.memory <= 0:
         ap.error("--memory is a size in K, more than 0")
@@ -355,6 +400,11 @@ def parse_args(argv=None):
             ap.error("--size is a width and height in pixels, e.g. 640x480, each 1 to 32767")
     if args.speed is not None and not 0 < args.speed < math.inf:
         ap.error("--speed is a number of times a Mac Plus's speed, more than 0")
+    if args.start_time is not None:
+        try:
+            args.start_time = parse_start_time(args.start_time)
+        except ValueError as e:
+            ap.error(f"--start-time {e}")
     return args
 
 
@@ -396,12 +446,15 @@ def _launch_view(f: MacFile, view: bool) -> bool:
     return True
 
 
-def open_targets(args):
+def open_targets(args, mounted: set[Path] | None = None):
     """The applications named on the command line, each with whether to
     show it from its resources rather than run its code, the disk images
     for the drives, and those among them to show in Filer windows (those
     no --app picks from, and with --filer a loose file's folder); or an
-    error message."""
+    error message.
+
+    mounted: resolved paths of volumes mounted with --mount; macrt never
+    launches an executable from a mounted volume."""
     browse = bool(args.file) and not args.app and not args.list
     folders: list[HostFolder] = []
     archives: list[ArchiveFolder] = []
@@ -423,7 +476,7 @@ def open_targets(args):
             continue
         files.append(path)
     try:
-        apps, disks = open_disks(files, args.app, browse=browse)
+        apps, disks = open_disks(files, args.app, browse=browse, mounted=mounted)
     except (OSError, ValueError) as e:
         return None, None, None, str(e)
     targets = []
@@ -466,11 +519,101 @@ def open_targets(args):
     return targets, disks, filers, None
 
 
+def _primary_archive(args):
+    """The file the title's saves are keyed to: the first named file that
+    is one (a disk image keys its applications' saves, a loose file its
+    own).  None when there's no file, or only folders."""
+    for path in args.file or ():
+        if Path(path).is_file():
+            return Path(path)
+    return None
+
+
+def _save_mode(args) -> int | None:
+    """--save-dir / --import-saves / --reset-preferences: ready (or prune)
+    the title's save store and print where it is, launching nothing.
+    None when no such flag was given."""
+    if not (args.save_dir or args.import_saves or args.reset_preferences):
+        return None
+    from .saves import prepare_store, reset_preferences
+    archive = _primary_archive(args)
+    if archive is None:
+        print("macrt: --save-dir, --import-saves and --reset-preferences need "
+              "the application or disk image file they are about", file=sys.stderr)
+        return 2
+    try:
+        if args.reset_preferences:
+            removed, root = reset_preferences(archive)
+            print(f"Removed {removed} Preferences folder(s) from {root}")
+        else:
+            root = prepare_store(archive,
+                                 import_from=Path(args.import_saves)
+                                 if args.import_saves else None)
+            print(root)
+    except (OSError, ValueError) as e:
+        print(f"macrt: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _save_root(args) -> str | None:
+    """The title's save folder, readied for a launch: the first file's
+    store.  A store that can't be readied is noted and the launch goes on
+    without saves, rather than not at all."""
+    archive = _primary_archive(args)
+    if archive is None:
+        return None
+    from .saves import prepare_store
+    try:
+        return str(prepare_store(archive))
+    except (OSError, ValueError) as e:
+        print(f"macrt: saves unavailable for {archive}: {e}", file=sys.stderr)
+        return None
+
+
+def _prefs_path(args) -> str | None:
+    """The preferences file for this launch: --prefs, else the default in
+    macrt's data folder (read if there, created by an auto-bump if not).
+    None when no data folder can be had; preferences then simply don't
+    apply and no restart is arranged."""
+    if getattr(args, "prefs", None):
+        return args.prefs
+    from .prefs import default_prefs_path
+    try:
+        return str(default_prefs_path())
+    except OSError as e:
+        print(f"macrt: no preferences file: {e}", file=sys.stderr)
+        return None
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
+    mode = _save_mode(args)
+    if mode is not None:
+        return mode
     targets, disks, filers = [], [], []
+    prefs_path = _prefs_path(args)
+    # Remembered mounts (macrt.prefs [MountedImages]) plus CLI mounts;
+    # CLI overrides remembered for the same image.  Persisted back so the
+    # set is remembered across launches (ROMAW-style mount memory).
+    mounts: dict[str, str] = {}
+    if prefs_path is not None:
+        for image, mode in read_mounts(prefs_path):
+            mounts[str(Path(image))] = mode
+    for image in args.mount or ():
+        mounts[str(Path(image))] = MOUNT_RW
+    for image in args.mount_ro or ():
+        mounts[str(Path(image))] = MOUNT_RO
+    for image in args.mount_rw or ():
+        mounts[str(Path(image))] = MOUNT_RW
+    mounted = {Path(p).resolve() for p in mounts}
+    if prefs_path is not None:
+        try:
+            write_mounts(prefs_path, [(p, m) for p, m in mounts.items()])
+        except OSError as e:
+            print(f"macrt: could not remember mounts in {prefs_path}: {e}", file=sys.stderr)
     if args.file:
-        targets, disks, filers, error = open_targets(args)
+        targets, disks, filers, error = open_targets(args, mounted=mounted)
         if error:
             print(f"macrt: {error}", file=sys.stderr)
             return 2
@@ -494,7 +637,12 @@ def main(argv=None) -> int:
                                         model=args.model, depth=args.depth,
                                         row_bytes=args.row_bytes, disks=disks,
                                         sound=not args.no_sound, record_sound=args.record_sound,
-                                        boot_image=args.boot_image))
+                                        boot_image=args.boot_image, tree=args.tree,
+                                        start_time=args.start_time,
+                                        save_root=_save_root(args),
+                                        prefs=_prefs_path(args),
+                                        mounts=[(p, m) for p, m in mounts.items()],
+                                        sidecar_style=args.sidecar_style))
     except (OSError, ValueError) as e:      # a screen too big, a WAV file that can't be made
         print(f"macrt: {e}", file=sys.stderr)
         return 2
@@ -536,6 +684,7 @@ def main(argv=None) -> int:
                     f, view = target, _launch_view(target, view)
                 display.launch(f.name, viewer_main if view else None, app=f,
                                trace=args.trace_traps,
+                               record=args.record_traps,
                                memory=args.memory * 1024 if args.memory else None)
         except (MemoryError, ValueError) as e:
             display.shutdown(quit_app=False)
@@ -574,6 +723,7 @@ def finish(display: Display, status: int, dump_volume=None,
             print(f"Dumped volume {volume.name} to {image}")
     display.shutdown(quit_app=False)
     display.join()
+    display.flush_saves()       # again, after the threads: nothing writes now
     if display.restarting:
         os.execvp(sys.orig_argv[0], sys.orig_argv)
     return status

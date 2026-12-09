@@ -19,7 +19,7 @@ macrt = "macrt.demo:main"
 disktracker = "disktracker.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["macrt*", "disktracker*"]
+include = ["macrt*", "disktracker*", "platterdex*"]
 
 [tool.setuptools.package-data]
 "macrt.ui" = ["fonts/*", "icons/*"]
