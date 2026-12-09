@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from ..prefs import required_version_in
 from ..toolbox import constants as k
 from ..toolbox import lowmem
 from ..toolbox.api import IN_FRONT
@@ -1174,6 +1175,20 @@ def _alert(t, alert_id: int, filter_proc: int, icon: int = -1) -> int:
         _item_colors(t, w, a.items_id)
     _rec(t, w).a_def_item = stage.bold_item
     w.dialog.outline, w.dialog.icon = True, icon
+    # An alert that says which system the application requires, newer
+    # than the one in force (macrt.prefs): save that version in its
+    # preferences section and restart with the same operands, instead
+    # of showing the alert.
+    require_version = getattr(t.tb._d, "require_system_version", None) \
+        if t.tb is not None else None
+    if require_version is not None:
+        params = _params(t)
+        for item in _items(t, w):
+            if item.type == statText:
+                required = required_version_in(substitute(item.data, params))
+                if required and require_version(t.process, required):
+                    close_dialog(t, w, dispose=True)
+                    return -128         # userCanceledErr; the restart follows
     t.tb.ShowWindow(w)
     try:
         with scratch(t, 2) as item_p:
