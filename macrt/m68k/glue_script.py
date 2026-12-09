@@ -56,6 +56,15 @@ def IntlScript(t):
 
 
 @trap
+def InitDateCache(t, cache):
+    """The Script Manager's date cache: initialise it and report success.
+    Diary 4.1 calls this (selector $8204fff8, verb −6) while building its
+    registration validation object; without it macrt returns an error and
+    the validation silently aborts."""
+    return noErr
+
+
+@trap
 def FontToScript(t, family):
     return sm.smRoman                   # the script of any font not installed
 

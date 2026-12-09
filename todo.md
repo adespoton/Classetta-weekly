@@ -27,6 +27,172 @@ themselves are third-party and are not committed here.
   (4376K installed). Regression test:
   `test_dump_grows_past_the_default_image_size`.
 
+- [x] **ScriptUtil verb −6 (`InitDateCache`, selector `$8204fff8`) returns
+  an error code.** macrt's `dispatch` falls through to its generic
+  ScriptUtil unimplemented path, which writes `sel >> 24 & 0x3F` (= 2) as
+  the result. Diary 4.1 calls this while building its registration
+  validation object, gets the error, and silently aborts validation.
+  Implemented `InitDateCache` in `macrt/m68k/glue_script.py` returning
+  `noErr`. Sample: Diary 4.1 (`Diary_4.1.sit`, Garden mirror) —
+  registration now proceeds past the XFCN decrypt loop instead of
+  aborting.
+
+## Task list
+
+Robustness improvements identified by comparing macrt with ROMAW
+(https://github.com/wsidebottom/ROMAW) and systemless
+(https://github.com/benletchford/systemless). All items are Python.
+
+- [x] **Integrate the PlatterDex UI as an alternative to Finder
+  (Filer) windows, enabled via `--tree`.** The entire PlatterDex file
+  manager window replaces the classic Filer window: tree view, column
+  view, and the sidebar items (Item information, Notes, Disk Usage
+  docks). The window browses the same live volume/folder the Filer
+  window would, and opening an item still launches it in the guest
+  through the Display, not on the host.
+  Done: `macrt/ui/tree_filer.py` (`TreeFilerWindow`, a Platterdex
+  `MainWindow` over an in-memory catalog built from the live volume;
+  opening delegates to a hidden FilerWindow), `DisplayConfig.tree` in
+  `macrt/ui/display.py`, `--tree` in `macrt/demo.py`. Tests:
+  `tests/test_tree_filer.py`.
+- [x] **Deterministic clock for headless runs.** Fixed start time and
+  tick-stepped clock (`--headless-start-time` style), instead of the
+  wall clock, so survey runs reproduce exactly.
+  Done: the guest clock in `macrt/toolbox/events.py`
+  (`set_start_time`/`mac_seconds`/`parse_start_time`) fixes the epoch
+  and restarts ticks at `STARTUP_TICKS`; `mac_time()`, file dates and
+  Microseconds follow it. Plumbed as `System`/`DisplayConfig.start_time`,
+  survey field `start_time` with `one`/`run --start-time`, and demo
+  `--start-time`. Tests in `tests/test_survey.py` and `tests/test_cpu.py`.
+- [x] **Strict play-script assertions.** Extend the survey step
+  language with `run_until_pixel`, `assert_pixel`,
+  `assert_memory_word` and `assert_audio_during`; required
+  `version`/`clock` fields with unknown-field errors; automatic
+  `failure.png` and the failed step's index in `report.json`;
+  nonzero exit on failure; exact reference-image comparison with
+  explicit tolerance and no automatic baseline regeneration.
+  Done: the four steps in `macrt/survey.py` (`assert_pixel`/`run_until_pixel`
+  `#RRGGBB[,TOL][,TIMEOUT]` with optional `not`, per-channel tolerance;
+  `assert_memory_word` aligned 16-bit guest word; `assert_audio_during`
+  secs,min non-silent samples via a counting speaker output). A strict run
+  (assertions or `reference`) must say `version: 1` and
+  `clock: "frontend_ticks"` (per run or in `defaults`; `one --version/
+  --clock`); other values and unknown fields are list errors. `reference`/
+  `reference_tolerance`: every named shot must match `reference/NAME.png`
+  (end.png only if present), same size, per-channel tolerance, references
+  never written. Failure stops the steps, leaves `failure.png`, sets
+  `failed_step` (zero-based), `failure` and `assertions` in `result.json`,
+  outcome `failed`, `one`/`run` exit 1. Tests in `tests/test_survey.py`.
+- [x] **Content-addressed saves.** Saves under
+  `saves/<full-SHA256-of-archive-bytes>/` with a `manifest.json`,
+  `--save-dir` without launching, no-overwrite `--import-saves` with
+  conflict checks, `--reset-preferences`, and persisting only
+  user-changed files (fingerprint before import, final flush on
+  shutdown).
+  Done: `macrt/saves.py` (store under `$MACRT_DATA_HOME` /
+  `$XDG_DATA_HOME/macrt` / `~/.local/share/macrt`; per-file
+  `metadata.json` + `data.fork`/`resource.fork` under percent-encoded
+  guest-path components; staging publish with rollback; `SaveStore`
+  fingerprints volumes before restore and harvests only moved/new/
+  deleted files at shutdown, host-folder volumes excluded as they
+  write through). Wired through `DisplayConfig.save_root` (restore in
+  `Display.__init__`, harvest in `flush_saves` at shutdown), demo
+  `--save-dir`/`--import-saves`/`--reset-preferences`, and survey
+  `saves` field / `one --saves` (`save_root` in `result.json`). Tests
+  in `tests/test_saves.py`.
+- [x] **Per-application preferences and Gestalt overrides.** ROMAW-style
+  `[APPL.type.creator]` preferences: direct Gestalt overrides (e.g.
+  `Gestalt('fs  ')={0,1}`), conditional rules, and system-version
+  overrides with auto-bump after a "requires System X" alert and a
+  restart preserving the launch operands.
+  Done: `macrt/prefs.py` ([Defaults] then `[type.creator]`, hex
+  components, `SystemVersion=x.y.z|0x....`, `Gestalt(sel)={err,val};`
+  in order, `RuleNNNNNN=Version(lo):hi{...}` / `CRC('TYPE',id):0x..`,
+  Executor CRC-16 ported). Applied at launch in `Display.launch`
+  (before the thread starts), restored at exit; the Gestalt trap
+  answers overrides after the application's own procs, before the
+  table. Demo `--prefs` (default `macrt.prefs` in the data folder);
+  survey `prefs` field / `one --prefs`. Auto-bump: a guest alert's
+  text is searched (ROMAW's bounded parser and phrases, ported) before
+  it shows; a required version newer than the one in force and ≤
+  System 7.6.1 is written into the title's section and the launch
+  restarts with the same operands (demo `execvp`, survey child
+  relaunch). Tests in `tests/test_prefs.py`.
+- [x] **Mount discipline.** Repeatable read-only locked `--mount`
+  volumes (`-mount-ro`/`-mount-rw`), remembered mounts, and never
+  launching executables from mounted volumes.
+  Done: demo `--mount`/`--mount-ro`/`--mount-rw` (repeatable) mount disk
+  images as volumes; `--mount-ro` sets `Volume.locked` (guest writes get
+  `vLckdErr`); mounts are remembered in `macrt.prefs` [MountedImages]
+  (`read_mounts`/`write_mounts` in `macrt/prefs.py`, persisted across
+  launches, CLI overrides remembered); `macrt.macfile.open_disks`
+  refuses any application that would be launched from a mounted volume
+  (ROMAW discipline). Wired through `DisplayConfig.mounts` and
+  `Display.__init__` (ro → `vol.locked=True`). Tests in
+  `tests/test_mounts.py`.
+- [x] **Trap-patch provenance.** Record who installed each trap patch
+  (owner INIT/application, predecessor link, permanent vs.
+  application-context), so `GetTrapAddress` answers and patch chains
+  are auditable and leaks across applications are visible.
+  Done: `TrapPatch(addr, owner, prev, permanent)` dataclass in
+  `macrt/toolbox/system.py`; `System.init_patches` and per-process
+  `Runner.patches` are now `dict[int, TrapPatch]`. `SetTrapAddress`
+  records owner (`t.process.name`) and prev (the address replaced,
+  None when restoring the stub); `trap_address`/`GetTrapAddress` return
+  `patch.addr`; INIT patches copied into `init_patches` are marked
+  permanent (controlpanel). All trap call sites (`segload`, `glue_events`,
+  `glue_desk`, `glue_resources`, `runtime`) read `patch.addr`. `Guest`
+  gained `patches`/`in_patch`/`in_gne_patch`. Survey `result.json` now
+  reports each process's `trap_patches` (addr/owner/prev/permanent).
+  Tests in `tests/test_trap_patches.py`; existing trap tests updated to
+  the TrapPatch model.
+- [x] **Explicit sidecar write style.** A `--sidecar-style` choice
+  (AppleDouble `._` / `.AppleDouble` / `namedfork` `..namedfork/rsrc` /
+  `.rsrc` / `%` Executor) for writing a plain file's resource fork back
+  to a host folder, plus pre-launch size validation.
+  Done: `HostStore` takes `sidecar_style` (default `None`: detected side
+  else `._`, unchanged behavior) and `save()` writes the resource fork +
+  Finder info to the chosen side file; `mount_folder` accepts and passes
+  it. `DisplayConfig.sidecar_style` + demo `--sidecar-style` (validated
+  against `_side_path` keys). The survey `._` loading path already works
+  (`load_file`/`_side_fork` read AppleDouble `._name`), verified with a
+  synthetic `._` sidecar holding a CODE resource; the segment-loader
+  error-15 report needs the original Adventure Creator sample to confirm
+  at the survey level. Tests added to `tests/test_sidecars.py`.
+- [x] **Counters and profiling export.** Instruction-budget
+  (68000 instruction cycles) and frame-phase (VBL/retrace/timers/
+  deferred) profiling counters exported to the survey `result.json`
+  per process (`cycles`, `frame_phase`).  Cycles are counted per block
+  while the core is paced (`--speed`); unthrottled runs keep their
+  timing (an always-on per-block hook slowed time-sensitive sound/VBL
+  tests), so `cycles` is 0 unless the run was paced.  Done: `CPU.cycles`
+  plus `Runner.cycles` / `Runner.frame_phase` in `macrt/m68k/runtime.py`,
+  `macrt.m68k.cpu` block hook accumulates `cycles`, survey `result.json`
+  gains `cycles` and `frame_phase` per process. No new tests yet; smoke
+  verified with `survey one ... --speed 2`.
+- [x] **Trap recording.** Record the traps a guest calls (word, program
+  counter, kind) to a JSONL file, opt-in via `--record-traps` (demo) or
+  `record_traps` / `one --record-traps` (survey), saved when the process
+  exits.  Done: `macrt.trace` (`TrapEvent`, `TraceRecorder`, `TraceSink`
+  with `load`/`compare` for replay parity), `Runner._record` hooked into
+  `_trap`, `Display.launch(record=...)` creates the recorder and
+  `_process_exited` saves it, survey `record_traps` field plumbed to
+  `go()`.  Smoke verified: 33 traps recorded when Hello quit.
+- [x] **TraceSink replay parity.** `TraceSink.compare(other)` reports
+  every trap whose word, program counter or kind differs between two
+  runs (or a run and a loaded recording), so regressions in trap
+  handling are caught without re-running the guest.  Done: `macrt.trace`
+  `TraceSink` (`load`, `compare`, `__eq__`, `__len__`); documented in
+  `docs/running-apps.md` with a record/compare example; tested in
+  `tests/test_trace.py`.
+
+## Future features (recorded, not tasks)
+
+- ROMAW JIT/AOT compilation, PowerPC/Mixed Mode/Carbon support,
+  AFP/MacTCP networking and GPU rasterizers: native-code rewrites, not
+  portable to macrt's Python/Unicorn 68K runtime. Recorded for
+  completeness; deliberately not part of the task list above.
+
 ## Open
 
 - [ ] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
