@@ -560,12 +560,16 @@ class ImageStore(Store):
         item = f.ref
         if isinstance(item, machfs.File):
             return bytes(item.data), bytes(item.rsrc)
+        if isinstance(item, MacFile):
+            return item.data, item.rsrc
         return b"", b""
 
     def sizes(self, f: File) -> tuple[int, int]:
         item = f.ref
         if isinstance(item, OnDisk):
             return item.sizes()                         # without reading the forks
+        if isinstance(item, MacFile):
+            return len(item.data), len(item.rsrc)
         return (len(item.data), len(item.rsrc)) if isinstance(item, machfs.File) else (0, 0)
 
     def save(self, f: File) -> None:
