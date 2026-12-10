@@ -681,7 +681,10 @@ def _param_text(t, cpu):
 def _stop_alert(t, cpu):
     from ..m68k.glue_dialogs import StopAlert
     return StopAlert(t, _s16(_arg(cpu, 1)), 0) & 0xFFFF
-
+def _caution_alert(t, cpu):
+    # CautionAlert(alertID, filterProc) -> OSErr
+    from ..m68k.glue_dialogs import CautionAlert
+    return CautionAlert(t, _s16(_arg(cpu, 1)), 0) & 0xFFFF
 
 def _num_to_string(t, cpu):
     text = str(_s32(_arg(cpu, 1)))
@@ -1884,7 +1887,7 @@ HANDLERS = {
     "TECustomHook": _no_op, "CallUniversalProc": _no_op,
     "PrOpen": _no_op, "PrClose": _no_op, "PrintDefault": _no_op,
     "CurResFile": _cur_res_file, "ParamText": _param_text,
-    "StopAlert": _stop_alert, "NumToString": _num_to_string,
+    "StopAlert": _stop_alert, "CautionAlert": _caution_alert,
     "NewRoutineDescriptor": _new_routine_descriptor,
     "DisposeRoutineDescriptor": _no_op,
     "AEInstallEventHandler": _no_op,
