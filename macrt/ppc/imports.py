@@ -864,6 +864,23 @@ def _open_driver(t, cpu):
     return 0
 
 
+def _custom_get_file(t, cpu):
+    # CustomGetFile(fileFilter, numTypes, typeList, dlgHook, where,
+    #                dialogTitle, reply) -> OSErr
+    # Standard File "get file" dialog.  Stub: pretend the user clicked OK
+    # with an empty file spec, filling sfGood and a minimal FSSpec in the
+    # reply record.
+    reply_p = _arg(cpu, 7)
+    if reply_p:
+        t.mem.w8(reply_p, 1)            # sfGood = true
+        t.mem.w8(reply_p + 1, 0)        # sfReject = false
+        t.mem.w16(reply_p + 2, 0)       # sfItem = 0
+        t.mem.w16(reply_p + 4, 0)       # sfFile.vRefNum = 0
+        t.mem.w32(reply_p + 6, 0)       # sfFile.parID = 0
+        t.mem.w8(reply_p + 10, 0)       # sfFile.name length = 0 (empty)
+    return 0
+
+
 def _control(t, cpu):
     # Control(paramBlock: CntrlParamPtr) -> OSErr
     # Device driver control call; no-op here, return noErr.
@@ -1581,6 +1598,7 @@ HANDLERS = {
     "GetGDevice": _get_gdevice, "SetGDevice": _set_gdevice,
     "NewGWorld": _new_gworld, "DisposeGWorld": _dispose_gworld,
     "OpenDriver": _open_driver,
+    "CustomGetFile": _custom_get_file,
     "Control": _control,
     "PBReadSync": _pb_read_sync,
     "PBWriteSync": _pb_write_sync,
