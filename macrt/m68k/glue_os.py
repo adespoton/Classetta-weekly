@@ -571,9 +571,12 @@ def gestalt_table(t) -> dict[int, int]:
         "sysv": t.system.version,
         "sysa": 1,                  # 68k
         "proc": model.cpu + 1,      # 1 a 68000, 3 a 68020, 4 a 68030
-        "cput": {0: 1, 2: 2, 3: 3}.get(model.cpu, model.cpu + 1),
+        "cput": {0: 1, 2: 2, 3: 3, 4: 4, 5: 5, -1: 0x101}.get(
+            model.cpu, model.cpu + 1),
                                     # gestaltCPUType: 1 a 68000, 2 a 68020,
-                                    # 3 a 68030 (Music Ace's stub gates on it)
+                                    # 3 a 68030, 4 a 68040, 5 a 68050,
+                                    # $101 a PowerPC 601 (Music Ace's stub
+                                    # gates on it)
         "fpu ": model.fpu,          # 1 a 68881, 2 a 68882
         "mmu ": 0,
         # gestalt32BitQD13, the System 7 version of Color QuickDraw (Inside
