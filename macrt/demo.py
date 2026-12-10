@@ -41,11 +41,12 @@ from pathlib import Path
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
-from .m68k.segload import has_code, why_no_code
+from .m68k.segload import has_code, has_powerpc_code, why_no_code
 from .macfile import (ArchiveFolder, ContainerFolder, HostFolder, MacFile, alias_open,
                       archive_entries, archive_file, container_kind, is_alias,
                       is_control_panel, launch_target, open_application, open_disks)
 from .prefs import (MOUNT_RO, MOUNT_RW, default_prefs_path, read_mounts, write_mounts)
+from .pef import pef_container_offset
 from .resfork import is_fork
 from .toolbox import constants as k
 from .toolbox.api import Toolbox
@@ -443,7 +444,7 @@ def _launch_view(f: MacFile, view: bool) -> bool:
     if view:
         print("Showing its menus and windows from its resources, without running its code.")
         return True
-    if has_code(f) or is_control_panel(f):
+    if has_code(f) or is_control_panel(f) or has_powerpc_code(f)             or pef_container_offset(f.data or b"") >= 0:
         return False
     print(f"{f.name} has no 68k code ({why_no_code(f)}), so macrt shows its menus "
           "and windows from its resources.")

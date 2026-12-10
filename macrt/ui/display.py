@@ -519,34 +519,52 @@ class Display(QObject):
             if record is not None:
                 from ..trace import TraceRecorder
                 proc.runner.recorder = TraceRecorder(record)
-        # For PPC apps, set the entry point from the PEF container's main offset
-        # and load its code sections into guest memory.
+        # For PPC apps, locate the PEF container (its "Joy!peff" magic may
+        # not start at byte 0 of the data fork) and load its sections into
+        # guest memory at their preferred addresses.
         if self.config.cpu_type == "ppc" and app is not None:
-            from macrt.pef import data_fork_is_pef, PefContainer
+            from macrt.pef import pef_container_offset, PefContainer, SECTION_KIND_CODE
             try:
                 data = bytes(app.data)
-                if data_fork_is_pef(data):
-                    container = PefContainer(data)
-                    entry = container.entry_point()
-                    if entry is not None and entry != 0:
-                        proc.ppc_entry_point = entry
-                    else:
-                        code_secs = container.code_sections()
-                        if code_secs:
-                            proc.ppc_entry_point = code_secs[0].default_address
-                    if proc.ppc_entry_point is not None:
-                        code_secs = container.code_sections()
-                        if code_secs:
-                            proc.ppc_entry_point = code_secs[0].default_address
-                    if proc.ppc_entry_point is not None:
-                        for sec in container.sections:
-                            if sec.section_kind != 0:  # only code sections
-                                continue
-                            data_start = sec.container_offset
-                            sec_data = container.data[data_start:data_start + sec.packed_size]
+                off = pef_container_offset(data)
+                if off < 0:
+                    print("macrt: no PEF container in data fork")
+                else:
+                    container = PefContainer(data[off:])
+                    # CFM relocates sections to distinct addresses; macrt's
+                    # PEF headers default every section to address 0, which
+                    # would make code and data overlap.  Load them contiguously
+                    # from 0x10000 (above the exception vectors and the
+                    # initial stack at 0x8000) and remember where each landed.
+                    load_addr = {}
+                    cursor = 0x10000
+                    for index, sec in enumerate(container.sections):
+                        size = sec.total_size or sec.unpacked_size or sec.packed_size
+                        if size == 0:
+                            continue
+                        addr = (cursor + 15) & ~15
+                        data_start = sec.container_offset
+                        sec_data = container.data[data_start:data_start + sec.packed_size]
+                        if len(sec_data) < sec.unpacked_size:
                             sec_data = sec_data + b'\x00' * (sec.unpacked_size - len(sec_data))
-                            dest = sec.default_address
-                            self.system.mem.write(dest, sec_data[:sec.unpacked_size])
+                        self.system.mem.write(addr, sec_data[:sec.unpacked_size])
+                        load_addr[index] = addr
+                        cursor = addr + size
+                    # Entry point: main section's actual address + main offset,
+                    # but only if main_section holds code (some PEFs record a
+                    # data-section routine descriptor there).
+                    entry = None
+                    if container.loader is not None and container.loader.main_section >= 0 \
+                            and container.loader.main_section < len(container.sections):
+                        ms = container.sections[container.loader.main_section]
+                        if ms.section_kind == SECTION_KIND_CODE:
+                            entry = load_addr[container.loader.main_section] + container.loader.main_offset
+                    if not entry:
+                        code_secs = container.code_sections()
+                        if code_secs:
+                            entry = load_addr[container.sections.index(code_secs[0])]
+                    proc.ppc_entry_point = entry
+                    print(f"macrt: PPC PEF loaded entry={entry:#x} sections={len(container.sections)}")
             except Exception as e:
                 print(f"macrt: could not parse PEF entry point: {e}")
         self.launch_order.append(proc)

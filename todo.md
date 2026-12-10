@@ -202,6 +202,38 @@ Robustness improvements identified by comparing macrt with ROMAW
   Diary 4.1's Register dialog (a different, non-MindVision dialog) does
   respond to clicks and typing, so survey input itself works.
 
+- [x] **PEF container header parse was wrong.** `macrt/pef.py` invented an
+  ELF-like header after the `Joy!peff` magic and read sectionCount /
+  instSectionCount from the date/version fields, producing bogus counts
+  (e.g. 46779 sections) and a section-table offset of 0. The real Inside
+  Macintosh container header is 40 bytes (`Joy!` `peff` `pwpc`
+  formatVersion dateTimeStamp oldDefVersion oldImpVersion currentVersion
+  sectionCount instSectionCount reservedA) with the 28-byte section headers
+    starting at offset 40. Rewrote `_parse` accordingly and made
+  `data_fork_is_pef`/`pef_container_offset` locate `Joy!peff` anywhere in
+  the data fork (JewelCaseIllustrator's PEF starts at data offset 1024,
+  Word Merge's at 219648). `display.py` now loads every PEF section at a
+  distinct contiguous address from `0x10000` instead of letting them all
+  overlap at default address 0, and enters via the first code section when
+  the loader's `main_section` names a data section. Sample: FinderMind
+  Controller, Sheepshead 1.1.3, JewelCaseIllustrator 1.9.5,
+  Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
+
+- [ ] **PowerPC applications do not run to a usable state.** PEF containers
+  now parse and load, but execution faults immediately at launch:
+  FinderMind Controller and JewelCaseIllustrator fault with
+  `PPC exception 0x60 at PC 0x000004` (the CPU starts at address 0 instead
+  of the entry point), Sheepshead 1.1.3 reaches `PC 0x010014` then faults
+  (`errno 6`), and Word Merge Pro Demo can't open at all. No PowerPC trap
+  handlers are registered (the PPC `TrapDispatcher` has no handlers, so
+  every `sc` returns `unimpErr`), there's no CFM routine-descriptor /
+  import binding, and the PPC entry point set via `cpu.pc = entry` is not
+  honoured by the Unicorn launch path. Until execution reaches the
+  application's main loop, no PPC registration check can be reversed.
+  Samples: FinderMind Controller (`findermindcont.hqx`), Sheepshead
+  1.1.3 (`SheepsheadShareware113.hqx`), JewelCaseIllustrator 1.9.5,
+  Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
+
 - [ ] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
   Given the data-fork file plus its `._` resource-fork sidecar, the
   app fails with segment loader error 15 (`CODE 1 isn't in the

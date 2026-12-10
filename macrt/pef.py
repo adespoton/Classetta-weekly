@@ -5,28 +5,28 @@ PEF is the executable format used by PowerPC Mac applications (System 7.1.2
 through Mac OS 9).  A PEF container is typically stored in a file's data
 fork and begins with the magic "Joy!peff".  It contains:
 
-- A header identifying the architecture and format version
-- A section table describing code, data, and other sections
-- A loader section with import/export information and the main entry point
+- A 40-byte container header identifying the architecture and format version
+- A section table (28-byte headers) starting at offset 40
+- A loader section (sectionKind 4) with import/export info and the entry point
 
 This module parses PEF containers and materializes their sections into
 guest memory.  CFM import binding and fragment preparation are stubbed:
 imported symbols are resolved to zero, which is sufficient for
 applications that don't actually call external libraries.
 
-Reference: Inside Macintosh: PowerPC System Software (1994), chapter 2;
+Reference: Inside Macintosh: PowerPC System Software (1994), chapter 8;
 ROMAW's synppc loader/pef.rs; Systemless's src/systems/macintosh/loader/pef.rs.
 """
 
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable
 
 PEF_MAGIC = b"Joy!peff"
 
-PEF_HEADER_SIZE = 48
+PEF_CONTAINER_HEADER_SIZE = 40
 PEF_SECTION_HEADER_SIZE = 28
 PEF_LOADER_HEADER_SIZE = 56
 PEF_IMPORTED_LIBRARY_SIZE = 24
@@ -46,23 +46,29 @@ class PefError(Exception):
     """Raised when a PEF container is invalid or cannot be loaded."""
 
 
+def pef_container_offset(data: bytes) -> int:
+    """Return the offset of the ``Joy!peff`` magic in ``data``, or -1."""
+    return data.find(PEF_MAGIC)
+
+
+def data_fork_is_pef(data: bytes) -> bool:
+    """Return True if ``data`` begins with the PEF magic 'Joy!peff'."""
+    return len(data) >= 8 and data[:8] == PEF_MAGIC
+
+
 @dataclass
 class PefHeader:
     """Parsed 40-byte PEF container header."""
 
-    architecture: bytes        # 4 bytes: '68k ' or 'ppc '
+    architecture: bytes        # 4 bytes: 'pwpc' for PowerPC CFM
     format_version: int
+    date_time_stamp: int
+    old_def_version: int
+    old_imp_version: int
+    current_version: int
     section_count: int
     instantiated_section_count: int
-    section_header_offset: int
-    checker_offset: int
-    checker_size: int
-    loader_section_offset: int
-    loader_section_size: int
-    initial_offset_to_globals: int
-    global_constants_section: int
-    section_name_length: int
-    section_name_offset: int
+    reserved_a: int
 
 
 @dataclass
@@ -103,19 +109,21 @@ class PefLoaderHeader:
     term_section: int
     term_offset: int
     imported_library_count: int
-    imported_library_offset: int
-    imported_symbol_count: int
-    imported_symbol_offset: int
-    section_relocation_count: int
-    section_relocation_offset: int
-    code_relocation_count: int
-    code_relocation_offset: int
+    total_imported_symbol_count: int
+    reloc_section_count: int
+    reloc_instr_offset: int
+    loader_strings_offset: int
+    export_hash_offset: int
+    export_hash_table_power: int
+    exported_symbol_count: int
 
 
 class PefContainer:
     """A parsed PEF container, ready to be loaded into guest memory."""
 
     def __init__(self, data: bytes):
+        """Parse a PEF container whose ``data`` starts at the ``Joy!peff``
+        magic (use :func:`pef_container_offset` to locate it in a fork)."""
         self.data = data
         self.header: PefHeader | None = None
         self.sections: list[PefSection] = []
@@ -123,47 +131,45 @@ class PefContainer:
         self._parse()
 
     def _parse(self) -> None:
-        """Parse the PEF header, section table, and loader section."""
+        """Parse the container header, section table, and loader section."""
         if len(self.data) < 8 or self.data[:8] != PEF_MAGIC:
             raise PefError("not a PEF container (missing 'Joy!peff' magic)")
 
-        if len(self.data) < PEF_HEADER_SIZE:
+        if len(self.data) < PEF_CONTAINER_HEADER_SIZE:
             raise PefError("PEF container too short for header")
 
-        # Parse header (40 bytes after the 8-byte magic)
-        # PEF container header: architecture(4), format_version(4),
-        # section_count(2), instantiated_section_count(2),
-        # section_header_offset(4), checker_offset(4), checker_size(4),
-        # loader_section_offset(4), loader_section_size(4),
-        # initial_offset_to_globals(4), global_constants_section(4)
-        # = 40 bytes total
-        (arch, fmt_ver, sec_count, inst_sec_count,
-         sec_hdr_off, chk_off, chk_size,
-         loader_off, loader_size,
-         init_globals, glob_const_sec) = struct.unpack_from(
-            ">4sIHHIIIIIII", self.data, 8)
+        # Container header (40 bytes):
+        #   tag1(4s) tag2(4s) architecture(4s)
+        #   formatVersion(I) dateTimeStamp(I) oldDefVersion(I)
+        #   oldImpVersion(I) currentVersion(I)
+        #   sectionCount(H) instSectionCount(H) reservedA(I)
+        (tag1, tag2, arch,
+         fmt_ver, dts, old_def, old_imp, cur,
+         sec_count, inst_sec_count, reserved) = struct.unpack_from(
+            ">4s4s4sIIIIIHHI", self.data, 0)
+
+        if tag1 != b"Joy!" or tag2 != b"peff":
+            raise PefError("not a PEF container (bad container tags)")
 
         self.header = PefHeader(
             architecture=arch,
             format_version=fmt_ver,
+            date_time_stamp=dts,
+            old_def_version=old_def,
+            old_imp_version=old_imp,
+            current_version=cur,
             section_count=sec_count,
             instantiated_section_count=inst_sec_count,
-            section_header_offset=sec_hdr_off,
-            checker_offset=chk_off,
-            checker_size=chk_size,
-            loader_section_offset=loader_off,
-            loader_section_size=loader_size,
-            initial_offset_to_globals=init_globals,
-            global_constants_section=glob_const_sec,
-            section_name_length=0,
-            section_name_offset=0,
+            reserved_a=reserved,
         )
 
-        # Parse section headers
-        off = self.header.section_header_offset
+        # Section headers start at offset 40, immediately after the header.
+        off = PEF_CONTAINER_HEADER_SIZE
+        needed = off + self.header.section_count * PEF_SECTION_HEADER_SIZE
+        if needed > len(self.data):
+            raise PefError("PEF section table extends past end of container")
+
         for _ in range(self.header.section_count):
-            if off + PEF_SECTION_HEADER_SIZE > len(self.data):
-                raise PefError("PEF section table extends past end of container")
             (name_off, def_addr, total_size, unpacked_size, packed_size,
              cont_off, kind, share, align) = struct.unpack_from(
                 ">IIIIIIBBBx", self.data, off)
@@ -180,33 +186,36 @@ class PefContainer:
             ))
             off += PEF_SECTION_HEADER_SIZE
 
-        # Parse loader section
-        if self.header.loader_section_offset != 0:
-            loader_data = self.data[self.header.loader_section_offset:]
-            if len(loader_data) < PEF_LOADER_HEADER_SIZE:
-                raise PefError("PEF loader section too short")
-            (main_sec, main_off, init_sec, init_off,
-             term_sec, term_off, import_lib_count,
-             import_lib_off, import_sym_count, import_sym_off,
-             sec_reloc_count, sec_reloc_off,
-             code_reloc_count, code_reloc_off) = struct.unpack_from(
-                ">IIIIIIIIIIIIII", loader_data, 0)
-            self.loader = PefLoaderHeader(
-                main_section=main_sec,
-                main_offset=main_off,
-                init_section=init_sec,
-                init_offset=init_off,
-                term_section=term_sec,
-                term_offset=term_off,
-                imported_library_count=import_lib_count,
-                imported_library_offset=import_lib_off,
-                imported_symbol_count=import_sym_count,
-                imported_symbol_offset=import_sym_off,
-                section_relocation_count=sec_reloc_count,
-                section_relocation_offset=sec_reloc_off,
-                code_relocation_count=code_reloc_count,
-                code_relocation_offset=code_reloc_off,
-            )
+        # The loader section is the section with sectionKind 4.  Its contents
+        # (at container_offset) hold the 56-byte loader header.
+        loader_secs = [s for s in self.sections
+                       if s.section_kind == SECTION_KIND_LOADER]
+        if loader_secs:
+            sec = loader_secs[0]
+            loff = sec.container_offset
+            if loff + PEF_LOADER_HEADER_SIZE <= len(self.data):
+                (main_sec, main_off, init_sec, init_off,
+                 term_sec, term_off, import_lib_count,
+                 import_lib_off, import_sym_count, import_sym_off,
+                 sec_reloc_count, sec_reloc_off,
+                 code_reloc_count, code_reloc_off) = struct.unpack_from(
+                    ">iiIiiIIIIIIIII", self.data, loff)
+                self.loader = PefLoaderHeader(
+                    main_section=main_sec,
+                    main_offset=main_off,
+                    init_section=init_sec,
+                    init_offset=init_off,
+                    term_section=term_sec,
+                    term_offset=term_off,
+                    imported_library_count=import_lib_count,
+                    total_imported_symbol_count=import_sym_count,
+                    reloc_section_count=sec_reloc_count,
+                    reloc_instr_offset=sec_reloc_off,
+                    loader_strings_offset=import_lib_off,
+                    export_hash_offset=import_sym_off,
+                    export_hash_table_power=sec_reloc_count,
+                    exported_symbol_count=code_reloc_count,
+                )
 
     def code_sections(self) -> list[PefSection]:
         """Return sections that contain executable code."""
@@ -215,19 +224,32 @@ class PefContainer:
 
     def loader_section_data(self) -> bytes:
         """Return the raw bytes of the loader section, or empty bytes."""
-        if self.loader is None:
+        loader_secs = [s for s in self.sections
+                       if s.section_kind == SECTION_KIND_LOADER]
+        if not loader_secs:
             return b""
-        if self.header is None:
-            return b""
-        off = self.header.loader_section_offset
-        size = self.header.loader_section_size
+        sec = loader_secs[0]
+        off = sec.container_offset
+        size = sec.packed_size
         return self.data[off:off + size]
 
     def entry_point(self) -> int:
-        """The main entry point address, or 0 if not specified."""
+        """The main entry point offset relative to its section's default
+        address, or 0 if not specified.  The loader's ``main_section`` names
+        the section holding the main symbol; fall back to the first code
+        section when it points at a non-code section (some PEFs record a
+        data-section routine descriptor there)."""
         if self.loader is None:
             return 0
-        return self.loader.main_offset
+        if self.loader.main_section >= 0 and \
+           self.loader.main_section < len(self.sections):
+            sec = self.sections[self.loader.main_section]
+            if sec.section_kind == SECTION_KIND_CODE:
+                return sec.default_address + self.loader.main_offset
+        code_secs = self.code_sections()
+        if code_secs:
+            return code_secs[0].default_address
+        return 0
 
 
 class PefLoader:
@@ -251,7 +273,7 @@ class PefLoader:
     def load(self, container: PefContainer, base_address: int = 0) -> int:
         """Load the container into guest memory at ``base_address``.
         Returns the main entry point address (guest address)."""
-        # Load all sections
+        # Load all instantiated sections
         for section in container.sections:
             self._load_section(container, section, base_address)
 
@@ -281,54 +303,21 @@ class PefLoader:
         if section.section_kind == SECTION_KIND_LOADER and container.loader:
             self._setup_import_stubs(container, section, base_address)
 
-    def _setup_import_stubs(self, container: PefContainer,
-                            section: PefSection, base_address: int) -> None:
-        """Set up import stubs for CFM imports.
+    def _setup_import_stubs(self, base_address: int) -> None:
+        """Placeholder for CFM import-stub synthesis.
 
-        Each imported symbol gets a stub in guest memory that, when called,
-        dispatches to the trap handler with an appropriate error.  This is
-        a stub: real CFM would resolve symbols against shared libraries.
+        macrt resolves every imported symbol to address 0, so no guest
+        stubs are needed; an actual call to an imported library faults with
+        an address error, matching a missing shared library.
         """
-        loader = container.loader
-        if loader.imported_symbol_count == 0:
-            return
-
-        # Import stubs are placed in the import stub section
-        stub_sec = loader.import_stub_section
-        if stub_sec < 0 or stub_sec >= len(container.sections):
-            return
-        stub_section = container.sections[stub_sec]
-        stub_base = stub_section.default_address + base_address
-
-        # Each import stub is 4 bytes (a branch to the dispatch handler)
-        sym_off = loader.imported_symbol_offset
-        for i in range(loader.imported_symbol_count):
-            sym_entry_off = sym_off + i * PEF_IMPORTED_SYMBOL_SIZE
-            if sym_entry_off + PEF_IMPORTED_SYMBOL_SIZE > len(container.data):
-                break
-            # The symbol entry is just a 4-byte name offset into the
-            # import library's name table; we don't parse names here.
-            stub_addr = stub_base + i * 4
-            self.import_stubs[stub_addr] = i
-
-            # Write a branch instruction that will dispatch to the trap
-            # handler.  On PowerPC, we use an unconditional branch to a
-            # small stub that loads the import index and calls the trap
-            # dispatcher.  For now, just write a branch to 0 (will fault).
-            self.cpu.mem.w32(stub_addr, 0x48000000)  # branch to 0 (placeholder)
+        return
 
     def resolve_symbol(self, stub_address: int) -> int:
         """Resolve an import stub address to a symbol index.
 
-        Returns the symbol index, or -1 if the address is not an import
-        stub.
+        macrt synthesizes no import stubs, so every address is unknown.
         """
-        return self.import_stubs.get(stub_address, -1)
-
-
-def data_fork_is_pef(data: bytes) -> bool:
-    """Return True if ``data`` begins with the PEF magic 'Joy!peff'."""
-    return len(data) >= 8 and data[:8] == PEF_MAGIC
+        return -1
 
 
 __all__ = [
@@ -339,6 +328,7 @@ __all__ = [
     "PefContainer",
     "PefLoader",
     "data_fork_is_pef",
+    "pef_container_offset",
     "PEF_MAGIC",
     "SECTION_KIND_CODE",
     "SECTION_KIND_LOADER",
