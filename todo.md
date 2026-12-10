@@ -27,15 +27,7 @@ themselves are third-party and are not committed here.
   (4376K installed). Regression test:
   `test_dump_grows_past_the_default_image_size`.
 
-- [x] **ScriptUtil verb −6 (`InitDateCache`, selector `$8204fff8`) returns
-  an error code.** macrt's `dispatch` falls through to its generic
-  ScriptUtil unimplemented path, which writes `sel >> 24 & 0x3F` (= 2) as
-  the result. Diary 4.1 calls this while building its registration
-  validation object, gets the error, and silently aborts validation.
-  Implemented `InitDateCache` in `macrt/m68k/glue_script.py` returning
-  `noErr`. Sample: Diary 4.1 (`Diary_4.1.sit`, Garden mirror) —
-  registration now proceeds past the XFCN decrypt loop instead of
-  aborting.
+- [x] **ScriptUtil verb −6 (`IntlTokenize`, selector `$8204fffa`) unimplemented.** macrt's `dispatch` fell through to its generic ScriptUtil unimplemented path, which returned an error code. Diary 4.1 calls this while building its registration validation object, gets the error, and silently aborts validation. Implemented real `IntlTokenize` in `macrt/m68k/glue_script.py` (TokenBlock → TokenRecs via the itl4 token table, synthetic US Roman fallback table, delimiter pairs and digraphs, tokenOverflow/stringOverflow result codes) plus dispatch entry `IntlTokenize`. Sample: Diary 4.1 (`Diary_4.1.sit`, Garden mirror) — registration validation proceeds past the token loop and the expected password is now emitted; gates (name > 3 chars, regnum ≥ 10 chars with `-` third char) intact.
 
 ## Task list
 
