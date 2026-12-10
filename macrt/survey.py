@@ -72,6 +72,18 @@ by ";", are
     K NAME[,SECS]   press a key by its name (Return, Enter, Escape, Tab,
                     Space, Backspace, Left, Up, F1...), holding it SECS
     C X             Command-X
+    A cls,id keyword:type=data ...
+                    send an Apple event (class,id four-char codes) to the
+                    front process; each keyword:type=data is a parameter,
+                    type and data being four-char codes, #hex bytes, or
+                    $number.  Example: A aevt,odoc ----:fss 000001000200
+    M menu_id,item_id
+                    choose menu item item_id (1-based) of menu menu_id
+                    in the front process, as MenuChoice would return it.
+    L               list every visible dialog's items (index, type, rect,
+                    text) so you can pick one for @.
+    @ item_index    click dialog item item_index (1-based), or item_text
+                    to match any item whose text contains it.
     s NAME          a screenshot, NAME.png
     O               OK every host alert that's up (a system error's)
     assert_pixel H,V #RRGGBB[,TOL]
@@ -135,6 +147,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import struct
 import threading
 import time
 import traceback
@@ -145,18 +158,20 @@ from types import SimpleNamespace
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtWidgets import QApplication, QLabel, QWidget
 
 from .demo import _screen_size, open_targets
+from .m68k import glue_aevents as ae
 from .m68k.dispatch import trap_name
 from .m68k.sound import SILENCE
 from .macfile import open_application
 from .toolbox import dialogs, lowmem
 from .toolbox.constants import dialogKind
 from .toolbox.events import parse_start_time
+from .toolbox.menus import MenuItem
 from .toolbox.system import MODELS
 from .toolbox.templates import statText
-from .toolbox.types import Point
+from .toolbox.types import Point, Rect
 from .ui.display import ROW_BYTES, Display, DisplayConfig, row_bytes_ok
 
 OUTCOMES = ("running", "quit", "failed", "system error", "internal error", "faulted",
@@ -282,6 +297,31 @@ def _number(text: str) -> int:
         raise StepError(f"{text!r} isn't a number (decimal, 0x.. or $..)") from None
 
 
+def _code(text: str) -> int:
+    """A four-character code as a 32-bit big-endian integer.
+    Pads short codes with spaces (Mac convention: 'fss ' for FSS)."""
+    if len(text) < 4:
+        text = text.ljust(4)
+    if len(text) != 4:
+        raise StepError(f"{text!r} isn't a four-character code")
+    return int.from_bytes(text.encode("mac_roman"), "big")
+
+
+def _ae_data(text: str) -> bytes:
+    """Apple event parameter data: text, #hex bytes, or $number."""
+    if text.startswith("#"):
+        try:
+            return bytes.fromhex(text[1:])
+        except ValueError:
+            raise StepError(f"{text!r} isn't hex data") from None
+    if text.startswith("$"):
+        try:
+            return int(text[1:], 0).to_bytes(4, "big")
+        except ValueError:
+            raise StepError(f"{text!r} isn't a number") from None
+    return text.encode("mac_roman")
+
+
 def _pixel_args(arg: str) -> tuple[tuple[int, int], tuple[int, int, int], list[str], bool]:
     """H,V #RRGGBB[,TOL...] (with an optional "not" first): the point, the
     colour, what follows the colour split on commas, and whether the
@@ -372,6 +412,38 @@ def parse_steps(text: str) -> list[tuple]:
             if len(arg) != 1 or arg.isspace():
                 raise StepError(f"{step!r}: Command and one key")
             steps.append(("C", arg))
+        elif op == "A":
+            # Apple event: A class,id keyword:type:data ...
+            cls_eid, _, rest = arg.partition(" ")
+            cls, _, eid = cls_eid.partition(",")
+            cls_code = _code(cls.strip())
+            eid_code = _code(eid.strip())
+            params = {}
+            for kv in rest.split():
+                key, sep, rest_kv = kv.partition(":")
+                if not sep:
+                    raise StepError(f"{step!r}: keyword:type:data triples")
+                type_code, sep2, data = rest_kv.partition(":")
+                if not sep2:
+                    raise StepError(f"{step!r}: keyword:type:data triples")
+                params[key.strip()] = (_code(key.strip()), _code(type_code.strip()),
+                                       _ae_data(data.strip()))
+            steps.append(("A", cls_code, eid_code, params))
+        elif op == "M":
+            # Menu selection: M menu_id,item_id
+            menu_id, _, item_id = arg.partition(",")
+            steps.append(("M", int(menu_id.strip()), int(item_id.strip())))
+        elif op == "L":
+            # List dialog items: L
+            if arg:
+                raise StepError(f"{step!r}: L takes no arguments")
+            steps.append(("L",))
+        elif op == "@":
+            # Click dialog item: @ item_index or @ item_text
+            try:
+                steps.append(("@", int(arg.strip())))
+            except ValueError:
+                steps.append(("@", arg.strip()))
         elif op == "s":
             if not NAME_RE.fullmatch(arg) or arg == END_SHOT or arg.lower() == FAILURE_SHOT:
                 raise StepError(f"{step!r}: a screenshot's name is letters, digits, "
@@ -435,6 +507,8 @@ def steps_time(steps: list[tuple]) -> float:
             total += step[4]                # its timeout, the longest it can poll
         elif op == "assert_audio_during":
             total += step[1]
+        elif op in ("A", "M", "L", "@"):
+            total += 0.5                    # one GUI automation step
         total += 0.1
     return total
 
@@ -968,6 +1042,17 @@ class Run:
                                   f"expected at least {step[2]}")
         elif op == "O":
             d.dismiss_alerts()
+        elif op == "A":
+            _, cls_code, eid_code, params = step
+            self._apple_event(cls_code, eid_code, params)
+        elif op == "M":
+            _, menu_id, item_id = step
+            self._menu_select(menu_id, item_id)
+        elif op == "L":
+            self._list_dialog_items()
+        elif op == "@":
+            _, item_ref = step
+            self._click_dialog_item(item_ref)
 
     def _pixel_at(self, point: tuple[int, int]) -> tuple[int, int, int]:
         """The rendered pixel at h,v (x,y), as (r, g, b)."""
@@ -986,6 +1071,115 @@ class Run:
             if w.isVisible() and w.windowType() == Qt.WindowType.Dialog:
                 return w.focusWidget() or w
         return self.d.screen_widget
+
+    # -- Apple events -------------------------------------------------------
+    def _apple_event(self, cls_code: int, eid_code: int,
+                     params: dict[int, tuple[int, int, bytes]]) -> None:
+        """Send an Apple event to each running process that takes
+        high-level events, by AECreateDesc + AECreateAppleEvent + AESend."""
+        from ..m68k import glue_aevents as ae
+        from ..m68k.trapdefs import TRAP_NAMES  # keep trap names loaded
+
+        cls = cls_code.to_bytes(4, "big")
+        eid = eid_code.to_bytes(4, "big")
+
+        for proc in list(self.d.processes):
+            if not ae.aware(proc):
+                continue
+            t = proc.runner
+            # Build target descriptor: current process (self)
+            psn = struct.pack(">II", 0, ae.kCurrentProcess)
+            target = t.ptr(psn)
+            target_desc = t.ptr(bytes(4))
+            err = t("AECreateDesc", ae._code("psn "), psn, len(psn), target_desc)
+            if err != ae.noErr:
+                continue
+            event = t.ptr(bytes(4))
+            err = t("AECreateAppleEvent", cls_code, eid_code, target_desc,
+                    0, 0, event)
+            if err != ae.noErr:
+                continue
+            for keyword, (dtype, data) in params.items():
+                data_ptr = t.ptr(data)
+                err = t("AEPutParamPtr", event, keyword, dtype,
+                        data_ptr, len(data))
+                if err != ae.noErr:
+                    break
+            else:
+                reply = t.ptr(bytes(4))
+                err = t("AESend", event, reply, ae.kAEWaitReply, 0, 0, 0, 0)
+                if err != ae.noErr:
+                    continue
+
+    # -- Menu selection ------------------------------------------------------
+    def _menu_select(self, menu_id: int, item_id: int) -> None:
+        """Select menu_id/item_id in the front process's menu bar, as if
+        the user had chosen it.  Sets the process's menu_choice so its
+        next MenuChoice trap returns (menu_id << 16) | item_id, exactly
+        as MenuSelect would."""
+        front = self.d.front_process
+        if front is None:
+            front = self.d.processes[0] if self.d.processes else None
+        if front is None:
+            raise StepFailure("no running process for menu select")
+        # item_id is 1-based, like the Menu Manager
+        front.menu_choice = (menu_id << 16) | item_id
+
+    # -- List dialog items ---------------------------------------------------
+    def _list_dialog_items(self) -> None:
+        """Print every visible dialog's items (index, type, rect, text)
+        so the user can pick one for the @ step."""
+        from ..toolbox.dialogs import items as dialog_items, statText, editText, ctrlItem
+
+        any_dialog = False
+        for proc in list(self.d.processes):
+            for rec in proc.windows:
+                if rec.window_kind != dialogKind:
+                    continue
+                any_dialog = True
+                print(f"Dialog '{rec.title}' items:")
+                for item in dialog_items(proc.system.mem, rec.items):
+                    kind_name = {statText: "statText", editText: "editText",
+                                 ctrlItem: "ctrlItem"}.get(item.type, f"type{item.type}")
+                    state = "" if item.enabled else " (disabled)"
+                    print(f"  [{item.number}] {kind_name}{state} {item.rect}")
+                    try:
+                        txt = item.data.decode("mac_roman", errors="replace")
+                        print(f"      text: {txt!r}")
+                    except Exception:
+                        pass
+        if not any_dialog:
+            print("No dialogs currently visible")
+
+    # -- Click dialog item ---------------------------------------------------
+    def _click_dialog_item(self, item_ref: int | str) -> None:
+        """Click a dialog item by index (@ 3) or by text (@ "OK")."""
+        from ..toolbox.dialogs import items as dialog_items
+
+        for proc in list(self.d.processes):
+            for rec in proc.windows:
+                if rec.window_kind != dialogKind:
+                    continue
+                for item in dialog_items(proc.system.mem, rec.items):
+                    match = False
+                    if isinstance(item_ref, int):
+                        match = item.number == item_ref
+                    else:
+                        try:
+                            txt = item.data.decode("mac_roman", errors="replace")
+                            match = item_ref.lower() in txt.lower()
+                        except Exception:
+                            match = False
+                    if match and item.enabled:
+                        # Click at the center of the item's rect, in global coords
+                        r = item.rect
+                        g = self.d.global_from_mac(Point((r.top + r.bottom) // 2,
+                                                         (r.left + r.right) // 2))
+                        self.press(g.x(), g.y())
+                        self.wait(CLICK_HOLD)
+                        self.release(g.x(), g.y())
+                        return
+        raise StepFailure(f"dialog item {item_ref!r} not found or disabled")
 
     # -- the mouse, at Mac global coordinates ----------------------------
     def _target(self, h: int, v: int):
