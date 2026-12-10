@@ -103,10 +103,10 @@ EXTRA_FUNCTIONS = {
     "TextUtilFunctions": (0xA8B5, "ScriptUtil", 0x800AFFB6, "phhh", "", (), None, ""),
     # What the interfaces leave out (Inside Macintosh: Text, Text Utilities).
     "FormatRecToString": (0xA8B5, "ScriptUtil", 0x8210FFEA, "pppp", "h", (), None, ""),
-    # Diary 4.1 calls ScriptUtil verb -6 ($8204fffa) with one pointer arg
-    # during registration validation. macrt has no definition for it:
-    # returning noErr lets validation proceed past the call.
-    "ScriptUtilVerbMinus6": (0xA8B5, "ScriptUtil", 0x8204FFFA, "p", "h", (), None, ""),
+    # IntlTokenize (ScriptUtil verb -6, $8204fffa): one pointer to a
+    # TokenBlock, a word result code.  Diary 4.1's 'Get Number' handler
+    # tokenizes its registration text through it.
+    "IntlTokenize": (0xA8B5, "ScriptUtil", 0x8204FFFA, "p", "h", (), None, ""),
     # The Menu Manager's for the Script Manager (Inside Macintosh: Macintosh
     # Toolbox Essentials, the Menu Manager), which the interfaces haven't.
     "InsertFontResMenu": (0xA825, "MenuDispatch", 0x0400, "phh", "", (), None, ""),
