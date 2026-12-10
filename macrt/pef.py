@@ -138,13 +138,12 @@ class PefContainer:
         if len(self.data) < PEF_HEADER_SIZE:
             raise PefError("PEF container too short for header")
 
-        # Parse header
+        # Parse header (40 bytes after the 8-byte magic)
         (arch, fmt_ver, sec_count, inst_sec_count,
          sec_hdr_off, chk_off, chk_size,
          loader_off, loader_size,
-         init_globals, glob_const_sec, glob_const_off,
-         sec_name_len, sec_name_off) = struct.unpack_from(
-            ">4sIHHIIIIIIIIHH", self.data, 8)
+         init_globals, glob_const_sec, glob_const_off) = struct.unpack_from(
+            ">4sIHHIIIIIIII", self.data, 8)
 
         self.header = PefHeader(
             architecture=arch,
@@ -159,8 +158,8 @@ class PefContainer:
             initial_offset_to_globals=init_globals,
             global_constants_section=glob_const_sec,
             global_constants_offset=glob_const_off,
-            section_name_length=sec_name_len,
-            section_name_offset=sec_name_off,
+            section_name_length=0,
+            section_name_offset=0,
         )
 
         # Parse section headers

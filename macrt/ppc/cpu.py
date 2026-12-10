@@ -423,6 +423,17 @@ class CPU:
             held = False
             self._sync()
             self._fresh, self._live = False, True
+            # Check for sc (system call) instruction at PC before running.
+            # Unicorn's PPC emulation doesn't raise UC_HOOK_INTR for sc,
+            # so we detect it directly by reading the instruction.
+            try:
+                op = self.mem.r32(pc & self.mask)
+            except Exception:
+                op = 0
+            if op == SC_INSTRUCTION:
+                self._event = Event("trap", pc, SC_INSTRUCTION)
+                self.pc = pc + 4  # advance past sc
+                return self._event
             try:
                 self.uc.emu_start(pc, stop, count=count)
             except UcError as e:

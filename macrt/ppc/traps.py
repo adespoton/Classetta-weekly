@@ -48,21 +48,23 @@ class TrapDispatcher:
         self._handlers[trap & 0x3FF] = handler
 
     def dispatch(self, cpu: "CPU", trap_word: int) -> int | None:
-        """Dispatch trap ``trap_word`` on ``cpu``.  Returns the result
-        to place in r3, or None if the trap should stop the
-        application."""
-        trap = trap_word & 0x3FF
+        """Dispatch trap ``trap_word`` on ``cpu``.  On PowerPC, the trap
+        number is passed in r0 (set by the caller before the sc
+        instruction), not encoded in the instruction word itself.
+        Returns the result to place in r3, or None if the trap should
+        stop the application."""
+        trap = cpu.r(0) & 0x3FF  # trap number is in r0, low 10 bits
         handler = self._handlers.get(trap)
         if handler is None:
             if trap not in self._unimplemented:
                 self._unimplemented.add(trap)
-                log.warning("unimplemented PPC trap: $%04X (low bits $%03X)",
+                log.warning("unimplemented PPC trap: 0x%08X (selector 0x%03X)",
                             trap_word, trap)
             return unimpErr
         try:
             return handler(cpu, trap_word)
         except Exception as e:  # noqa: BLE001 - a trap handler must not kill the app
-            log.exception("trap handler for $%04X raised", trap_word)
+            log.exception("trap handler for 0x%08X raised", trap_word)
             return unimpErr
 
 
