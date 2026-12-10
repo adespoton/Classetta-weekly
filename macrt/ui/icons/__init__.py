@@ -401,6 +401,25 @@ ART = {
         '................',
         '................',
     ],
+    # PowerPC: Power Macintosh logo placeholder.
+    'ppc': [
+        "................",
+        "................",
+        "..KKKKKKKKKKKK..",
+        "..KMMMMMMMMMKK..",
+        "..KMMMMMMMMMKK..",
+        "..KMMPPPPPMMKK..",
+        "..KMPPPPPPPMKK..",
+        "..KMPPPPPPPMKK..",
+        "..KMPPPPPPPMKK..",
+        "..KMPPPPPPPMKK..",
+        "..KMMMMMMMMMKK..",
+        "..KMMMMMMMMMKK..",
+        "..KKKKKKKKKKKK..",
+        "................",
+        "................",
+        "................",
+    ],
 }
 
 LARGE = {

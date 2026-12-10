@@ -122,6 +122,9 @@ class DisplayConfig:
             raise ValueError(f"menu_bar must be one of {MENU_BARS}")
         if self.sidecar_style is not None and self.sidecar_style not in _SIDECAR_STYLES:
             raise ValueError(f"sidecar_style must be one of {sorted(_SIDECAR_STYLES)}")
+        # Infer cpu_type from model if not explicitly set
+        if self.model == "ppc" and self.cpu_type == "m68k":
+            self.cpu_type = "ppc"
         if self.cpu_type not in ("m68k", "ppc"):
             raise ValueError(f"cpu_type must be 'm68k' or 'ppc'")
         if self.model == "ppc" and self.cpu_type != "ppc":
@@ -315,7 +318,7 @@ class Display(QObject):
         # The PPC CPU shares the same guest RAM but executes PPC code.
         self.ppc_cpu = None
         if self.config.model == "ppc":
-            from .ppc.cpu import CPU as PPC_CPU
+            from ..ppc.cpu import CPU as PPC_CPU
             self.ppc_cpu = PPC_CPU(self.system.mem)
             print("macrt: PowerPC CPU core created")
         for disk in disks:

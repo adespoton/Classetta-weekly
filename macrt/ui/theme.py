@@ -384,6 +384,7 @@ MAC_LOGO_ICONS = {
     "ii": MAC_II_ICON,
     "iix": MAC_IIX_ICON,
     "iici": MAC_IICI_ICON,
+    "ppc": MAC_IICI_ICON,   # Power Macintosh: no dedicated icon yet; use IIci
 }
 
 
