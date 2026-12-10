@@ -54,7 +54,8 @@ from typing import Callable
 
 from unicorn import (Uc, UcError, UC_PROT_ALL, UC_HOOK_BLOCK,
                      UC_ARCH_PPC, UC_MODE_32, UC_MODE_BIG_ENDIAN,
-                     UC_HOOK_TLB_FILL, UC_HOOK_EDGE_GENERATED, UC_HOOK_INTR)
+                     UC_HOOK_TLB_FILL, UC_HOOK_EDGE_GENERATED, UC_HOOK_INTR,
+                     UC_HOOK_CODE)
 from unicorn.ppc_const import (
     UC_PPC_REG_0,
     UC_PPC_REG_PC,
@@ -176,6 +177,7 @@ class CPU:
         self._stepping = False              # running one instruction
 
         uc.hook_add(UC_HOOK_INTR, self._intr)
+        uc.hook_add(UC_HOOK_BLOCK, self._code_hook)
 
         # The PowerPC instruction cycles executed, counted per block while
         # a rate is set: the instruction-budget counter, zero until the
@@ -426,16 +428,18 @@ class CPU:
             # Check for sc (system call) instruction at PC before running.
             # Unicorn's PPC emulation doesn't raise UC_HOOK_INTR for sc,
             # so we detect it directly by reading the instruction.
+            # Execute one instruction at a time (count=1) so we can check
+            # pc for sc after each instruction.
             try:
                 op = self.mem.r32(pc & self.mask)
             except Exception:
                 op = 0
             if op == SC_INSTRUCTION:
-                self._event = Event("trap", pc, SC_INSTRUCTION)
+                self._event = Event("trap", pc, self.r(0))
                 self.pc = pc + 4  # advance past sc
                 return self._event
             try:
-                self.uc.emu_start(pc, stop, count=count)
+                self.uc.emu_start(pc, min(pc + 4, stop), count=1)
             except UcError as e:
                 self._live = False
                 if self._event is not None:
@@ -451,23 +455,33 @@ class CPU:
                 event = self._event
                 self._event = None
                 return event
-            if held:                    # a store held, its instruction not begun: run it alone
-                pc, alone = self.pc, True
-                step = self._step_instruction(pc)
-                if step is None:
-                    self.uc.ctl_flush_tb()
-                    stop, count = until, 1
-                else:
-                    stop = pc + step
-                    self.uc.ctl_remove_cache(pc, stop)
-                continue
+            # Check if sc is at current PC (emu_start may have stopped
+            # right before sc, since until = pc + 4).
+            try:
+                op = self.mem.r32(pc & self.mask)
+            except Exception:
+                op = 0
+            if op == SC_INSTRUCTION:
+                self._event = Event("trap", pc, self.r(0))
+                self.pc = pc + 4
+                return self._event
+            pc_before = pc
+            pc = self.pc
+            # Check if sc was just executed anywhere in [pc_before, pc).
+            # emu_start may run more than one instruction on PPC, so pc
+            # may have advanced past sc without us checking it first.
+            addr = pc - 4
+            while addr >= pc_before:
+                op = self.mem.r32(addr & self.mask)
+                if op == SC_INSTRUCTION:
+                    self._event = Event("trap", addr, self.r(0))
+                    self.pc = addr
+                    return self._event
+                addr -= 4
             if self.interrupt_requested:
                 return Event("interrupted", self.pc)
-            if (stop == until or self.pc != stop or self.interrupt_requested
-                    or self.retrace_pending):
-                break
-            pc, stop = stop, until      # the store's made: on, from what's there now
-            continue
+            if pc == until:
+                return Event("until", pc, None)
         if stepping:
             self._step = None
         if self.pc != until and count == SLICE and not rate and self._waits_for_tick(until):
@@ -600,18 +614,42 @@ class CPU:
 
     def _intr(self, uc, intno, _data) -> None:
         """An exception or interrupt: stop the core so the runner can
-        handle it.  The sc instruction is PPC_EXC_SYSCALL: a system call.
+        handle it.  The sc instruction triggers UC_HOOK_INTR on PPC;
+        detect it by reading the instruction at pc and check for sc.
         Other exceptions are bus errors, alignment faults, etc."""
-        if intno == PPC_EXC_SYSCALL:
+        pc = self.pc
+        try:
+            op = self.mem.r32((pc - 4) & self.mask)
+        except Exception:
+            op = 0
+        if op == SC_INSTRUCTION:
             # sc: the return address is in LR, and MSR has been updated.
-            # The trap number is in r0 (PowerPC convention for system calls).
-            # The runner handles the system call and sets PC back to LR+4.
+            # The trap number is in r0 (PowerPC convention).
             trap_word = self.r(0)
-            self._event = Event("trap", self.pc, trap_word)
-            self._emu_stop()    # stop emulation so run() can return
+            self._event = Event("trap", pc - 4, trap_word)
+            self.pc = pc  # already past sc
         else:
             self._event = Event("exception", self.pc, intno)
-            self._emu_stop()
+        self._emu_stop()
+
+    def _code_hook(self, uc, address: int, size: int, _data) -> None:
+        """Check for sc (system call) instruction at PC.  Unicorn's PPC
+        emulation doesn't raise UC_HOOK_INTR for sc, so we detect it
+        directly by reading the instruction word."""
+        pc = self.pc
+        if address == pc:
+            try:
+                op = self.mem.r32(pc & self.mask)
+            except Exception:
+                return
+            if op == SC_INSTRUCTION:
+                # sc: the return address is in LR, and MSR has been updated.
+                # The trap number is in r0 (PowerPC convention).
+                # The runner handles the system call and sets PC back to LR+4.
+                trap_word = self.r(0)
+                self._event = Event("trap", pc, trap_word)
+                self.pc = pc + 4  # advance past sc
+                self._emu_stop()  # stop emulation so run() can return
 
     def _tlb_fill(self, uc, vaddr: int, access: int, entry, _data) -> bool:
         """A page fault: map the page in, as PowerPC Macs see it.  The

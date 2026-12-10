@@ -61,7 +61,6 @@ class PefHeader:
     loader_section_size: int
     initial_offset_to_globals: int
     global_constants_section: int
-    global_constants_offset: int
     section_name_length: int
     section_name_offset: int
 
@@ -111,13 +110,6 @@ class PefLoaderHeader:
     section_relocation_offset: int
     code_relocation_count: int
     code_relocation_offset: int
-    import_stub_section: int
-    import_stub_offset: int
-    import_stub_size: int
-    section_lo_reloc_count: int
-    section_lo_reloc_offset: int
-    code_lo_reloc_count: int
-    code_lo_reloc_offset: int
 
 
 class PefContainer:
@@ -139,11 +131,17 @@ class PefContainer:
             raise PefError("PEF container too short for header")
 
         # Parse header (40 bytes after the 8-byte magic)
+        # PEF container header: architecture(4), format_version(4),
+        # section_count(2), instantiated_section_count(2),
+        # section_header_offset(4), checker_offset(4), checker_size(4),
+        # loader_section_offset(4), loader_section_size(4),
+        # initial_offset_to_globals(4), global_constants_section(4)
+        # = 40 bytes total
         (arch, fmt_ver, sec_count, inst_sec_count,
          sec_hdr_off, chk_off, chk_size,
          loader_off, loader_size,
-         init_globals, glob_const_sec, glob_const_off) = struct.unpack_from(
-            ">4sIHHIIIIIIII", self.data, 8)
+         init_globals, glob_const_sec) = struct.unpack_from(
+            ">4sIHHIIIIIII", self.data, 8)
 
         self.header = PefHeader(
             architecture=arch,
@@ -157,7 +155,6 @@ class PefContainer:
             loader_section_size=loader_size,
             initial_offset_to_globals=init_globals,
             global_constants_section=glob_const_sec,
-            global_constants_offset=glob_const_off,
             section_name_length=0,
             section_name_offset=0,
         )
@@ -192,11 +189,8 @@ class PefContainer:
              term_sec, term_off, import_lib_count,
              import_lib_off, import_sym_count, import_sym_off,
              sec_reloc_count, sec_reloc_off,
-             code_reloc_count, code_reloc_off,
-             import_stub_sec, import_stub_off, import_stub_size,
-             sec_lo_reloc_count, sec_lo_reloc_off,
-             code_lo_reloc_count, code_lo_reloc_off) = struct.unpack_from(
-                ">IIIIIIIIIIIIIIIIII", loader_data, 0)
+             code_reloc_count, code_reloc_off) = struct.unpack_from(
+                ">IIIIIIIIIIIIII", loader_data, 0)
             self.loader = PefLoaderHeader(
                 main_section=main_sec,
                 main_offset=main_off,
@@ -212,13 +206,6 @@ class PefContainer:
                 section_relocation_offset=sec_reloc_off,
                 code_relocation_count=code_reloc_count,
                 code_relocation_offset=code_reloc_off,
-                import_stub_section=import_stub_sec,
-                import_stub_offset=import_stub_off,
-                import_stub_size=import_stub_size,
-                section_lo_reloc_count=sec_lo_reloc_count,
-                section_lo_reloc_offset=sec_lo_reloc_off,
-                code_lo_reloc_count=code_lo_reloc_count,
-                code_lo_reloc_offset=code_lo_reloc_off,
             )
 
     def code_sections(self) -> list[PefSection]:

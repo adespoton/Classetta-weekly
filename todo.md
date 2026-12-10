@@ -195,6 +195,21 @@ Robustness improvements identified by comparing macrt with ROMAW
 
 ## Open
 
+- [ ] **MindVision Installer V5 dialogs don't respond to survey clicks.**
+  Sample: Rollover Generator 2.0 (`rollover-generator-20.bin`, its
+  `Install Rollover Generator` app) and OneClick v1.4 (`OneClick_v1.4.sit`,
+  its `OneClick v1.4 Installer` app). The installer draws its "Click the
+  Install button to install" / "Continue..." dialog and calls
+  `ModalDialog` (e.g. OneClick at `$097318`). Survey `c H,V` clicks (and
+  `K Return`) produce no visible change and no install: 68k `mouseDown`
+  events reach the guest's event queue but the ModalDialog filter proc
+  (non-null `filter_proc`) doesn't select the button. Compare with
+  `_modal`'s `else: _standard_filter(...)` path in
+  `macrt/m68k/glue_dialogs.py` — a guest-supplied filter proc is called
+  via `t.call(filter_proc, ...)` and may need its event/args checked.
+  Diary 4.1's Register dialog (a different, non-MindVision dialog) does
+  respond to clicks and typing, so survey input itself works.
+
 - [ ] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
   Given the data-fork file plus its `._` resource-fork sidecar, the
   app fails with segment loader error 15 (`CODE 1 isn't in the
