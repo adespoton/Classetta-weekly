@@ -113,6 +113,7 @@ class DisplayConfig:
     record: str | None = None                   # if set, every trap the guest calls is recorded
                                                 # (word, program counter, kind) to this JSONL file
                                                 # for TraceSink comparison
+    cpu_type: str = "m68k"                       # "m68k" or "ppc": which CPU engine runs the guest
 
     def __post_init__(self):
         if self.host not in HOSTS:
@@ -121,6 +122,18 @@ class DisplayConfig:
             raise ValueError(f"menu_bar must be one of {MENU_BARS}")
         if self.sidecar_style is not None and self.sidecar_style not in _SIDECAR_STYLES:
             raise ValueError(f"sidecar_style must be one of {sorted(_SIDECAR_STYLES)}")
+        if self.cpu_type not in ("m68k", "ppc"):
+            raise ValueError(f"cpu_type must be 'm68k' or 'ppc'")
+        if self.model == "ppc" and self.cpu_type != "ppc":
+            raise ValueError("the 'ppc' model requires cpu_type='ppc'")
+        if self.cpu_type == "ppc" and self.model != "ppc":
+            raise ValueError("cpu_type='ppc' requires model='ppc'")
+        if self.cpu_type not in ("m68k", "ppc"):
+            raise ValueError(f"cpu_type must be 'm68k' or 'ppc'")
+        if self.model == "ppc" and self.cpu_type != "ppc":
+            raise ValueError("the 'ppc' model requires cpu_type='ppc'")
+        if self.cpu_type == "ppc" and self.model != "ppc":
+            raise ValueError("cpu_type='ppc' requires model='ppc'")
 
 
 class InputState:
@@ -298,6 +311,13 @@ class Display(QObject):
                              row_bytes=self.config.row_bytes,
                              boot_image=self.config.boot_image,
                              start_time=self.config.start_time)
+        # For PowerPC models, create a PPC CPU core alongside the 68k system.
+        # The PPC CPU shares the same guest RAM but executes PPC code.
+        self.ppc_cpu = None
+        if self.config.model == "ppc":
+            from .ppc.cpu import CPU as PPC_CPU
+            self.ppc_cpu = PPC_CPU(self.system.mem)
+            print("macrt: PowerPC CPU core created")
         for disk in disks:
             self.system.files.mount_folder(VolumeFolder(disk),
                                            sidecar_style=self.config.sidecar_style)

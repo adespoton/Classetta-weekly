@@ -593,8 +593,10 @@ class CPU:
         Other exceptions are bus errors, alignment faults, etc."""
         if intno == PPC_EXC_SYSCALL:
             # sc: the return address is in LR, and MSR has been updated.
+            # The trap number is in r0 (PowerPC convention for system calls).
             # The runner handles the system call and sets PC back to LR+4.
-            self._event = Event("trap", self.pc, SC_INSTRUCTION)
+            trap_word = self.r(0)
+            self._event = Event("trap", self.pc, trap_word)
             self._emu_stop()    # stop emulation so run() can return
         else:
             self._event = Event("exception", self.pc, intno)

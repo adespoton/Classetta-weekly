@@ -237,6 +237,22 @@ MODELS = {
         mmu_32_bit=True,
         cpu_core=UC_CPU_M68K_M68030
     ),
+    "ppc": Model(
+        "Power Macintosh",
+        cpu=-1,       # not a 68k: PowerPC CPU core
+        fpu=1,
+        gestalt=67,   # Power Macintosh 9500/120
+        environs=0,
+        rom=0,
+        keyboard=5,
+        hardware=0,
+        color=True,
+        slots=True,
+        adb=True,
+        toolbox_traps=0,   # PPC doesn't use A-line traps
+        mmu_32_bit=False,
+        cpu_core=None,     # PPC uses Unicorn UC_ARCH_PPC, not M68K
+    ),
 }
 
 
