@@ -918,6 +918,86 @@ def _kill_io(t, cpu):
     return 0
 
 
+def _unload_scrap(t, cpu):
+    # UnloadScrap() -> OSErr
+    return 0
+
+
+def _get_process_information(t, cpu):
+    # GetProcessInformation(ProcessSerialNumberPtr, ProcessInfoRecPtr) -> OSErr
+    return 0
+
+
+def _get_front_process(t, cpu):
+    # GetFrontProcess(ProcessSerialNumberPtr) -> OSErr
+    return 0
+
+
+def _same_process(t, cpu):
+    # SameProcess(ProcessSerialNumberPtr, ProcessSerialNumberPtr, BooleanPtr) -> Boolean
+    return 0
+
+
+def _get_app_font(t, cpu):
+    # GetAppFont() -> INTEGER
+    return 0
+
+
+def _get_def_font_size(t, cpu):
+    # GetDefFontSize() -> INTEGER
+    return 0
+
+
+def _h_get_state(t, cpu):
+    # HGetState(Handle) -> SignedByte
+    return 0
+
+
+def _h_set_state(t, cpu):
+    # HSetState(Handle, SignedByte) -> OSErr
+    return 0
+
+
+def _get_ccursor(t, cpu):
+    # GetCCursor(CursorPtr, CursHandle) -> OSErr
+    return 0
+
+
+def _ae_object_init(t, cpu):
+    # AEObjectInit() -> OSErr
+    return 0
+
+
+def _ae_install_object_accessor(t, cpu):
+    # AEInstallObjectAccessor(DescType, DescType, ProcPtr, LONGINT, Boolean) -> OSErr
+    return 0
+
+
+def _ae_create_desc(t, cpu):
+    # AECreateDesc(DescType, Ptr, LONGINT, AEDescPtr) -> OSErr
+    return 0
+
+
+def _ae_create_apple_event(t, cpu):
+    # AECreateAppleEvent(DescType, DescType, AEAddressDesc, LONGINT, LONGINT, AppleEventPtr) -> OSErr
+    return 0
+
+
+def _ae_dispose_desc(t, cpu):
+    # AEDisposeDesc(AEDescPtr) -> OSErr
+    return 0
+
+
+def _ae_put_param_ptr(t, cpu):
+    # AEPutParamPtr(AppleEvent, AEKeyword, DescType, Ptr, LONGINT) -> OSErr
+    return 0
+
+
+def _ae_send(t, cpu):
+    # AESend(AppleEventPtr, AppleEventPtr, LONGINT, LONGINT, LONGINT, IdleProc, ProcPtr) -> OSErr
+    return 0
+
+
 def _fs_make_fsspec(t, cpu):
     # FSMakeFSSpec(vRefNum, dirID, fileName, FSSpec*): the PPC FSSpec is
     # long vRefNum, long parID, Str63 name — not the 68k glue's packed
@@ -1605,6 +1685,22 @@ HANDLERS = {
     "PBControlSync": _pb_control_sync,
     "PBControlAsync": _pb_control_async,
     "KillIO": _kill_io,
+    "UnloadScrap": _unload_scrap,
+    "GetProcessInformation": _get_process_information,
+    "GetFrontProcess": _get_front_process,
+    "SameProcess": _same_process,
+    "GetAppFont": _get_app_font,
+    "GetDefFontSize": _get_def_font_size,
+    "HGetState": _h_get_state,
+    "HSetState": _h_set_state,
+    "GetCCursor": _get_ccursor,
+    "AEObjectInit": _ae_object_init,
+    "AEInstallObjectAccessor": _ae_install_object_accessor,
+    "AECreateDesc": _ae_create_desc,
+    "AECreateAppleEvent": _ae_create_apple_event,
+    "AEDisposeDesc": _ae_dispose_desc,
+    "AEPutParamPtr": _ae_put_param_ptr,
+    "AESend": _ae_send,
     "GetNewDialog": _get_new_dialog, "DisposeDialog": _dispose_dialog,
     "CloseDialog": _close_dialog, "ModalDialog": _modal_dialog,
     "GetDialogItem": _get_dialog_item, "SetDialogItem": _set_dialog_item,
