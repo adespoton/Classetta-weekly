@@ -229,16 +229,29 @@ Robustness improvements identified by comparing macrt with ROMAW
   Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
 
 - [ ] **PowerPC applications do not run to a usable state.** PEF containers
-  now parse and load, but execution faults immediately at launch:
-  FinderMind Controller and JewelCaseIllustrator fault with
-  `PPC exception 0x60 at PC 0x000004` (the CPU starts at address 0 instead
-  of the entry point), Sheepshead 1.1.3 reaches `PC 0x010014` then faults
-  (`errno 6`), and Word Merge Pro Demo can't open at all. No PowerPC trap
-  handlers are registered (the PPC `TrapDispatcher` has no handlers, so
-  every `sc` returns `unimpErr`), there's no CFM routine-descriptor /
-  import binding, and the PPC entry point set via `cpu.pc = entry` is not
-  honoured by the Unicorn launch path. Until execution reaches the
-  application's main loop, no PPC registration check can be reversed.
+  parse and load (sections at distinct addresses from `0x10000`, entry
+  honoured, TOC base set from the data section — commit `4f096fa`), and
+  PowerLisp 2.01 FAT loads and dispatches traps before stopping cleanly
+  on an unresolved import. The four PPC-only samples still do not reach
+  a window. Root cause is the missing CFM loader: no PEF relocation
+  interpreter and no import binding. The entry point is a TOC switch
+  vector (FinderMind section 0 +0: `lwz r12,0x1e48(r2); lwz r0,0(r12);
+  lwz r2,4(r12); mtctr r0; bctr`) that needs the loader to fill routine
+  descriptors and the import vector in the data section from the
+  relocation stream (loader header `relocInstrOffset`) and the imported
+  library/symbol names in the loader strings. macrt's placeholder setup
+  (r2 = data section + 0x8000, data sections zeroed, an `li r3,-4; blr`
+  stub at address 0) actively cascades: a zeroed TOC slot gives
+  r12 = 0, r0 then reads the stub word `0x3860FFFC` as a code pointer,
+  and `bctr` fetch-faults at `0x3860FFFC`. Outcomes today: FinderMind
+  Controller faults `PPC fetch fault at 0x3860FFFC`; Sheepshead 1.1.3
+  faults `PPC exception 0x60`; JewelCaseIllustrator 1.9.5 and Word Merge
+  Pro 1.0.1 Demo load and run but show no window. What's needed:
+  interpret the PEF relocation stream, parse imported libraries/symbols,
+  fill descriptors/import vector with per-import trampolines that
+  dispatch to the PPC trap handlers by name, and set r2 to the real TOC
+  base. Until execution reaches the application's main loop, no PPC
+  registration check can be reversed under macrt.
   Samples: FinderMind Controller (`findermindcont.hqx`), Sheepshead
   1.1.3 (`SheepsheadShareware113.hqx`), JewelCaseIllustrator 1.9.5,
   Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
