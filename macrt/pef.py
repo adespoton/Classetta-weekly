@@ -9,10 +9,14 @@ fork and begins with the magic "Joy!peff".  It contains:
 - A section table (28-byte headers) starting at offset 40
 - A loader section (sectionKind 4) with import/export info and the entry point
 
-This module parses PEF containers and materializes their sections into
-guest memory.  CFM import binding and fragment preparation are stubbed:
-imported symbols are resolved to zero, which is sufficient for
-applications that don't actually call external libraries.
+This module parses PEF containers, materializes their sections into
+guest memory, applies the PEF relocation program (transition vectors,
+section-address runs, and imported-symbol values), and unpacks
+pattern-compressed (kind 2) sections.  CFM import binding itself — what
+address an imported symbol resolves to — is the caller's job: the
+relocator asks a callback for each import's value, and the PowerPC
+loader in macrt.ppc.imports answers with synthesized stub/data
+addresses that dispatch back here by name.
 
 Reference: Inside Macintosh: PowerPC System Software (1994), chapter 8;
 ROMAW's synppc loader/pef.rs; Systemless's src/systems/macintosh/loader/pef.rs.
@@ -118,6 +122,39 @@ class PefLoaderHeader:
     exported_symbol_count: int
 
 
+@dataclass
+class PefImportedLibrary:
+    """One 24-byte imported-library record from the loader section."""
+
+    name: str
+    old_version: int
+    current_version: int
+    first_symbol: int
+    symbol_count: int
+
+
+@dataclass
+class PefImportedSymbol:
+    """One imported symbol: which library, its name, PEF symbol class
+    (1 = data, 2 = text/code; 0 = unknown) and weak-import flag."""
+
+    library: str
+    name: str
+    symbol_class: int
+    weak: bool
+
+
+@dataclass
+class PefRelocSection:
+    """One 12-byte relocation-section header: the section whose words the
+    next ``instruction_count`` u16 relocation ops (starting
+    ``first_instruction`` ops into the relocation program) rewrite."""
+
+    section_index: int
+    instruction_count: int
+    first_instruction: int
+
+
 class PefContainer:
     """A parsed PEF container, ready to be loaded into guest memory."""
 
@@ -187,34 +224,37 @@ class PefContainer:
             off += PEF_SECTION_HEADER_SIZE
 
         # The loader section is the section with sectionKind 4.  Its contents
-        # (at container_offset) hold the 56-byte loader header.
+        # (at container_offset) hold the 56-byte loader header: fourteen
+        # longs — main/init/term (section, offset) pairs with signed
+        # section indices (-1 = none), then imported library/symbol
+        # counts, relocation section count, and offsets of the relocation
+        # program, loader strings, and export hash table.
         loader_secs = [s for s in self.sections
                        if s.section_kind == SECTION_KIND_LOADER]
         if loader_secs:
             sec = loader_secs[0]
             loff = sec.container_offset
             if loff + PEF_LOADER_HEADER_SIZE <= len(self.data):
-                (main_sec, main_off, init_sec, init_off,
-                 term_sec, term_off, import_lib_count,
-                 import_lib_off, import_sym_count, import_sym_off,
-                 sec_reloc_count, sec_reloc_off,
-                 code_reloc_count, code_reloc_off) = struct.unpack_from(
-                    ">iiIiiIIIIIIIII", self.data, loff)
+                words = struct.unpack_from(">14I", self.data, loff)
+
+                def _sec(word: int) -> int:
+                    return word - 0x100000000 if word >= 0x80000000 else word
+
                 self.loader = PefLoaderHeader(
-                    main_section=main_sec,
-                    main_offset=main_off,
-                    init_section=init_sec,
-                    init_offset=init_off,
-                    term_section=term_sec,
-                    term_offset=term_off,
-                    imported_library_count=import_lib_count,
-                    total_imported_symbol_count=import_sym_count,
-                    reloc_section_count=sec_reloc_count,
-                    reloc_instr_offset=sec_reloc_off,
-                    loader_strings_offset=import_lib_off,
-                    export_hash_offset=import_sym_off,
-                    export_hash_table_power=sec_reloc_count,
-                    exported_symbol_count=code_reloc_count,
+                    main_section=_sec(words[0]),
+                    main_offset=words[1],
+                    init_section=_sec(words[2]),
+                    init_offset=words[3],
+                    term_section=_sec(words[4]),
+                    term_offset=words[5],
+                    imported_library_count=words[6],
+                    total_imported_symbol_count=words[7],
+                    reloc_section_count=words[8],
+                    reloc_instr_offset=words[9],
+                    loader_strings_offset=words[10],
+                    export_hash_offset=words[11],
+                    export_hash_table_power=words[12],
+                    exported_symbol_count=words[13],
                 )
 
     def code_sections(self) -> list[PefSection]:
@@ -232,6 +272,111 @@ class PefContainer:
         off = sec.container_offset
         size = sec.packed_size
         return self.data[off:off + size]
+
+    def loader_string(self, offset: int) -> str:
+        """The NUL-terminated loader string at ``offset`` (loader-relative)."""
+        data = self.loader_section_data()
+        if offset < 0 or offset >= len(data):
+            raise PefError(f"PEF loader string at {offset} outside loader section")
+        end = data.find(b"\x00", offset)
+        if end < 0:
+            raise PefError(f"unterminated PEF loader string at {offset}")
+        return data[offset:end].decode("mac_roman")
+
+    def imported_libraries(self) -> list[PefImportedLibrary]:
+        """The imported-library records (24 bytes each at loader+56)."""
+        if self.loader is None:
+            return []
+        data = self.loader_section_data()
+        base = self.loader.loader_strings_offset
+        out = []
+        for i in range(self.loader.imported_library_count):
+            at = PEF_LOADER_HEADER_SIZE + i * PEF_IMPORTED_LIBRARY_SIZE
+            if at + PEF_IMPORTED_LIBRARY_SIZE > len(data):
+                raise PefError("PEF imported library table past loader section")
+            name_off, old_ver, cur_ver, count, first = struct.unpack_from(
+                ">IIIII", data, at)
+            out.append(PefImportedLibrary(
+                name=self.loader_string(base + name_off),
+                old_version=old_ver, current_version=cur_ver,
+                first_symbol=first, symbol_count=count))
+        return out
+
+    def imported_symbols(self) -> list[PefImportedSymbol]:
+        """All imported symbols in index order (one 4-byte word each,
+        following the library records): class in bits 24-27, weak flag in
+        bit 31, name offset (loader-strings-relative) in the low 24 bits."""
+        if self.loader is None:
+            return []
+        data = self.loader_section_data()
+        base = self.loader.loader_strings_offset
+        sym_base = (PEF_LOADER_HEADER_SIZE
+                    + self.loader.imported_library_count * PEF_IMPORTED_LIBRARY_SIZE)
+        by_index: dict[int, PefImportedSymbol] = {}
+        for lib in self.imported_libraries():
+            for j in range(lib.first_symbol, lib.first_symbol + lib.symbol_count):
+                at = sym_base + j * PEF_IMPORTED_SYMBOL_SIZE
+                if at + 4 > len(data):
+                    raise PefError("PEF imported symbol table past loader section")
+                (word,) = struct.unpack_from(">I", data, at)
+                by_index[j] = PefImportedSymbol(
+                    library=lib.name,
+                    name=self.loader_string(base + (word & 0x00FFFFFF)),
+                    symbol_class=(word >> 24) & 0xF,
+                    weak=bool(word & 0x80000000))
+        return [by_index[i] for i in range(self.loader.total_imported_symbol_count)
+                if i in by_index]
+
+    def reloc_sections(self) -> list[PefRelocSection]:
+        """The relocation-section headers (12 bytes each, after the
+        imported-symbol words).  Each names a section and a run of u16
+        relocation instructions in the relocation program."""
+        if self.loader is None:
+            return []
+        data = self.loader_section_data()
+        base = (PEF_LOADER_HEADER_SIZE
+                + self.loader.imported_library_count * PEF_IMPORTED_LIBRARY_SIZE
+                + self.loader.total_imported_symbol_count * PEF_IMPORTED_SYMBOL_SIZE)
+        out = []
+        for i in range(self.loader.reloc_section_count):
+            at = base + i * PEF_RELOCATION_HEADER_SIZE
+            if at + PEF_RELOCATION_HEADER_SIZE > len(data):
+                raise PefError("PEF relocation section table past loader section")
+            sec_index, count, first = struct.unpack_from(">HxxII", data, at)
+            out.append(PefRelocSection(sec_index, count, first))
+        return out
+
+    def reloc_ops(self, reloc: PefRelocSection) -> bytes:
+        """The raw relocation-instruction bytes for one reloc section."""
+        if self.loader is None:
+            return b""
+        data = self.loader_section_data()
+        start = self.loader.reloc_instr_offset + reloc.first_instruction * 2
+        end = start + reloc.instruction_count * 2
+        if start > len(data) or end > len(data):
+            raise PefError("PEF relocation program past loader section")
+        return data[start:end]
+
+    def instantiated(self, index: int) -> bool:
+        """True if section ``index`` is instantiated (within the
+        instantiated-section count) and is not the loader section."""
+        if self.header is None or index >= self.header.instantiated_section_count:
+            return False
+        return self.sections[index].section_kind != SECTION_KIND_LOADER
+
+    def section_image(self, index: int) -> bytearray:
+        """The section's initial in-memory image: ``total_size`` bytes,
+        pattern-unpacked (kind 2) or copied from the container, zero
+        filled past the unpacked size — as the CFM loader lays it out."""
+        sec = self.sections[index]
+        raw = self.data[sec.container_offset:sec.container_offset + sec.packed_size]
+        if sec.section_kind == SECTION_KIND_PATTERN_DATA:
+            body = unpack_pattern(raw, sec.unpacked_size)
+        else:
+            body = raw[:sec.unpacked_size]
+        image = bytearray(sec.total_size or sec.unpacked_size)
+        image[:len(body)] = body
+        return image
 
     def entry_point(self) -> int:
         """The main entry point offset relative to its section's default
@@ -252,72 +397,338 @@ class PefContainer:
         return 0
 
 
+def _pattern_count(data: bytes, pos: int) -> tuple[int, int]:
+    """One PEF pattern count: 7-bit chunks, high bit set on all but the
+    last byte.  Returns (value, new_pos)."""
+    value = 0
+    for _ in range(5):
+        if pos >= len(data):
+            raise PefError("truncated PEF pattern count")
+        v = data[pos]
+        pos += 1
+        value = (value << 7) | (v & 0x7F)
+        if not v & 0x80:
+            return value, pos
+    raise PefError("overlong PEF pattern count")
+
+
+def unpack_pattern(data: bytes, size: int) -> bytes:
+    """Expand a PEF pattern-compressed (kind 2) section to ``size`` bytes.
+
+    Each op byte is (kind << 5) | amount, where amount 0 means a count
+    follows: kind 0 = zero run, 1 = literal bytes, 2 = repeat the next
+    ``amount`` bytes ``count + 1`` times, 3 = interleave a common block
+    with per-round custom blocks, 4 = interleave zeros with custom
+    blocks."""
+    out = bytearray()
+    pos = 0
+    while pos < len(data):
+        op = data[pos]
+        pos += 1
+        kind, amount = op >> 5, op & 31
+        if amount == 0:
+            amount, pos = _pattern_count(data, pos)
+        if kind == 0:
+            out += b"\x00" * amount
+        elif kind == 1:
+            out += data[pos:pos + amount]
+            pos += amount
+        elif kind == 2:
+            times, pos = _pattern_count(data, pos)
+            block = data[pos:pos + amount]
+            pos += amount
+            out += block * (times + 1)
+        elif kind in (3, 4):
+            custom, pos = _pattern_count(data, pos)
+            times, pos = _pattern_count(data, pos)
+            common = b"\x00" * amount
+            if kind == 3:
+                common = data[pos:pos + amount]
+                pos += amount
+            for i in range(times + 1):
+                out += common
+                if i < times:
+                    out += data[pos:pos + custom]
+                    pos += custom
+        else:
+            raise PefError(f"unsupported PEF pattern opcode kind {kind}")
+        if len(out) > size:
+            raise PefError("PEF pattern output overflows section")
+    if len(out) != size:
+        raise PefError(f"PEF pattern produced {len(out)} bytes, expected {size}")
+    return bytes(out)
+
+
+def relocate_section(ops: bytes, image: bytearray, adjusts: list[int],
+                     imported_value: Callable[[int], int]) -> None:
+    """Run one section's PEF relocation program over ``image`` in place.
+
+    ``adjusts[i]`` is section i's load address minus its default
+    address; ``imported_value(i)`` is the resolved address of import i.
+    The program is a stream of big-endian u16 ops: words in the image
+    hold default-based offsets (or zeros), and each op adds an adjust
+    (or an import address, per import in sequence) to words as it walks.
+    Registers c/d start as section 0's and section 1's adjusts."""
+    n = len(image)
+
+    def u32(at: int) -> int:
+        return struct.unpack_from(">I", image, at)[0]
+
+    def put32(at: int, value: int) -> None:
+        struct.pack_into(">I", image, at, value & 0xFFFFFFFF)
+
+    position = 0
+    import_index = 0
+    c = adjusts[0] if adjusts else 0
+    d = adjusts[1] if len(adjusts) > 1 else 0
+    repeat_at: int | None = None
+    repeat_left = 0
+    ip = 0
+    budget = n * 8 + len(ops) * 16 + 1024
+
+    def adjust(index: int) -> int:
+        if index >= len(adjusts):
+            raise PefError(f"PEF relocation names missing section {index}")
+        return adjusts[index]
+
+    while ip < len(ops):
+        budget -= 1
+        if budget < 0:
+            raise PefError("excessive PEF relocation work")
+        start = ip
+        (op,) = struct.unpack_from(">H", ops, ip)
+        ip += 2
+
+        def add(value: int) -> None:
+            nonlocal position
+            if position > n or 4 > n - position:
+                raise PefError("PEF relocation write outside section")
+            put32(position, u32(position) + value)
+            position += 4
+
+        def run(count: int, value: int) -> None:
+            if count > (n - position) // 4:
+                raise PefError("PEF relocation run past section")
+            for _ in range(count):
+                add(value)
+
+        def take_u16() -> int:
+            nonlocal ip
+            if ip + 2 > len(ops):
+                raise PefError("truncated PEF relocation program")
+            (v,) = struct.unpack_from(">H", ops, ip)
+            ip += 2
+            return v
+
+        top2 = op >> 14
+        top3 = op >> 13
+        if top2 == 0:
+            skipped = ((op >> 6) & 0xFF) * 4
+            if position + skipped > n:
+                raise PefError("PEF relocation address overflow")
+            position += skipped
+            run(op & 63, d)
+        elif top3 == 2:
+            sub = (op >> 9) & 0xF
+            count = (op & 511) + 1
+            if sub == 0:
+                run(count, c)
+            elif sub == 1:
+                run(count, d)
+            elif sub == 2:
+                if count > (n - position) // 12:
+                    raise PefError("PEF transition-vector relocation overflow")
+                for _ in range(count):
+                    add(c)
+                    add(d)
+                    position += 4
+            elif sub == 3:
+                if count > (n - position) // 8:
+                    raise PefError("PEF transition-vector relocation overflow")
+                for _ in range(count):
+                    add(c)
+                    add(d)
+            elif sub == 4:
+                if count > (n - position) // 8:
+                    raise PefError("PEF transition-vector relocation overflow")
+                for _ in range(count):
+                    add(d)
+                    position += 4
+            elif sub == 5:
+                if import_index + count > 0xFFFFFFFF:
+                    raise PefError("PEF import run overflow")
+                for _ in range(count):
+                    add(imported_value(import_index))
+                    import_index += 1
+            else:
+                raise PefError(f"unknown PEF relocation value opcode {op:#06x}")
+        elif top3 == 3:
+            sub = (op >> 9) & 0xF
+            index = op & 511
+            if sub == 0:
+                import_index = index
+                add(imported_value(import_index))
+                import_index += 1
+            elif sub == 1:
+                c = adjust(index)
+            elif sub == 2:
+                d = adjust(index)
+            elif sub == 3:
+                add(adjust(index))
+            else:
+                raise PefError(f"unknown PEF relocation index opcode {op:#06x}")
+        elif (op >> 12) == 8:
+            skipped = (op & 4095) + 1
+            if position + skipped > n:
+                raise PefError("PEF relocation address overflow")
+            position += skipped
+        elif (op >> 12) == 9 or (op >> 10) == 0x2C:
+            if (op >> 12) == 9:
+                chunks = ((op >> 8) & 15) + 1
+                times = (op & 255) + 1
+            else:
+                chunks = ((op >> 6) & 15) + 1
+                times = ((op & 63) << 16) | take_u16()
+            if chunks > start // 2:
+                raise PefError("PEF repeat before relocation stream")
+            if repeat_at is None:
+                repeat_at, repeat_left = start, times
+            elif repeat_at != start:
+                raise PefError("nested PEF relocation repeat")
+            if repeat_left:
+                repeat_left -= 1
+                ip = start - 2 * chunks
+            else:
+                repeat_at = None
+        elif (op >> 10) in (0x28, 0x29):
+            value = ((op & 1023) << 16) | take_u16()
+            if (op >> 10) == 0x28:
+                if value > n:
+                    raise PefError("PEF relocation position outside section")
+                position = value
+            else:
+                import_index = value
+                add(imported_value(import_index))
+                import_index += 1
+        elif (op >> 10) == 0x2D:
+            sub = (op >> 6) & 0xF
+            index = ((op & 63) << 16) | take_u16()
+            if sub == 0:
+                add(adjust(index))
+            elif sub == 1:
+                c = adjust(index)
+            elif sub == 2:
+                d = adjust(index)
+            else:
+                raise PefError(f"unknown PEF large section opcode {op:#06x}")
+        else:
+            raise PefError(f"unknown PEF relocation opcode {op:#06x}")
+    if repeat_at is not None:
+        raise PefError("unfinished PEF relocation repeat")
+
+
+@dataclass
+class LoadedPef:
+    """Where a container's sections landed, and the entry/TOC the
+    loader header names (entry already dereferenced when the main
+    section holds a routine descriptor rather than code)."""
+
+    load_addrs: dict[int, int]          # section index -> guest address
+    adjusts: list[int]                  # per section: load - default
+    end: int                            # first guest address past sections
+    entry_pc: int                       # code address to start at
+    toc_base: int | None                # r2 at entry (data section base)
+    images: dict[int, bytearray]        # relocated section images
+
+
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) & ~(alignment - 1)
+
+
 class PefLoader:
-    """Loads a PEF container into guest memory.
+    """Lays out and relocates a PEF container's instantiated sections
+    in guest memory.
 
-    ``cpu`` is the PowerPC CPU core (for memory access).  ``dispatch`` is
-    the trap dispatcher (for handling system calls made by imported
-    library stubs).
+    Sections sit contiguously from ``base_address`` (their default
+    addresses are all 0 in practice, which would overlap), honoring
+    each section's alignment.  ``import_values`` supplies the resolved
+    address of every imported symbol, in index order — import binding
+    (stubs, data) is the caller's side of CFM; this loader only runs
+    the relocation program that writes those addresses in."""
 
-    CFM import binding is stubbed: imported symbols resolve to address 0,
-    which will cause a system error if the application actually calls them.
-    This is sufficient for applications that are self-contained or only
-    use traps directly.
-    """
+    def load(self, container: PefContainer, mem,
+             import_values: list[int], base_address: int = 0x10000) -> LoadedPef:
+        """Load, relocate, and write the sections; return where they
+        landed.  ``mem`` needs ``write(addr, bytes)`` and ``r32(addr)``."""
+        loader = container.loader
+        load_addrs: dict[int, int] = {}
+        cursor = base_address
+        for index, sec in enumerate(container.sections):
+            if not container.instantiated(index):
+                continue
+            align = max(16, 1 << sec.alignment) if sec.alignment <= 16 else 16
+            cursor = _align_up(cursor, align)
+            load_addrs[index] = cursor
+            cursor += max(sec.total_size, sec.unpacked_size)
 
-    def __init__(self, cpu, dispatch=None):
-        self.cpu = cpu
-        self.dispatch = dispatch
-        self.import_stubs: dict[int, int] = {}   # stub address -> import index
+        def adjust(index: int) -> int:
+            if index not in load_addrs:
+                raise PefError(f"relocation names uninstantiated section {index}")
+            return (load_addrs[index] - container.sections[index].default_address) & 0xFFFFFFFF
 
-    def load(self, container: PefContainer, base_address: int = 0) -> int:
-        """Load the container into guest memory at ``base_address``.
-        Returns the main entry point address (guest address)."""
-        # Load all instantiated sections
-        for section in container.sections:
-            self._load_section(container, section, base_address)
+        adjusts = [adjust(i) if i in load_addrs else 0
+                   for i in range(len(container.sections))]
+        images = {i: container.section_image(i) for i in load_addrs}
 
-        # Compute entry point
-        entry = container.entry_point()
-        if entry != 0:
-            entry += base_address
+        def imported_value(index: int) -> int:
+            if index >= len(import_values):
+                raise PefError(f"relocation names missing import {index}")
+            return import_values[index]
 
-        return entry
+        for reloc in container.reloc_sections():
+            if reloc.section_index not in images:
+                raise PefError(f"relocation targets unloaded section "
+                               f"{reloc.section_index}")
+            relocate_section(container.reloc_ops(reloc),
+                             images[reloc.section_index], adjusts,
+                             imported_value)
 
-    def _load_section(self, container: PefContainer, section: PefSection,
-                      base_address: int) -> None:
-        """Load one section into guest memory."""
-        data_start = section.container_offset
-        data_end = data_start + section.packed_size
-        section_data = container.data[data_start:data_end]
+        for index, image in images.items():
+            if image:
+                mem.write(load_addrs[index], bytes(image))
 
-        # Pad to unpacked size if packed size is smaller
-        if len(section_data) < section.unpacked_size:
-            section_data = section_data + b"\x00" * (
-                section.unpacked_size - len(section_data))
+        # TOC anchor: the first instantiated data section (kind 1 or 6).
+        toc_base = None
+        for index in sorted(load_addrs):
+            if container.sections[index].section_kind in (
+                    SECTION_KIND_CODE, SECTION_KIND_LOADER,
+                    SECTION_KIND_DEBUG):
+                continue
+            toc_base = load_addrs[index]
+            break
 
-        dest = section.default_address + base_address
-        self.cpu.mem.write(dest, section_data[:section.unpacked_size])
+        # Entry: the loader's main (section, offset).  Code section:
+        # start there.  Anything else holds a routine descriptor
+        # [code, toc] the relocation program has just filled in.
+        entry_pc = 0
+        entry_toc = toc_base
+        if loader is not None and loader.main_section in load_addrs:
+            at = load_addrs[loader.main_section] + loader.main_offset
+            sec = container.sections[loader.main_section]
+            if sec.section_kind == SECTION_KIND_CODE:
+                entry_pc = at
+            elif loader.main_offset + 8 <= len(images[loader.main_section]):
+                entry_pc = mem.r32(at)
+                entry_toc = mem.r32(at + 4)
+        if not entry_pc:
+            for index in sorted(load_addrs):
+                if container.sections[index].section_kind == SECTION_KIND_CODE:
+                    entry_pc = load_addrs[index]
+                    entry_toc = toc_base
+                    break
 
-        # If this is the loader section, parse imports and set up stubs
-        if section.section_kind == SECTION_KIND_LOADER and container.loader:
-            self._setup_import_stubs(container, section, base_address)
-
-    def _setup_import_stubs(self, base_address: int) -> None:
-        """Placeholder for CFM import-stub synthesis.
-
-        macrt resolves every imported symbol to address 0, so no guest
-        stubs are needed; an actual call to an imported library faults with
-        an address error, matching a missing shared library.
-        """
-        return
-
-    def resolve_symbol(self, stub_address: int) -> int:
-        """Resolve an import stub address to a symbol index.
-
-        macrt synthesizes no import stubs, so every address is unknown.
-        """
-        return -1
+        return LoadedPef(load_addrs=load_addrs, adjusts=adjusts, end=cursor,
+                         entry_pc=entry_pc, toc_base=entry_toc, images=images)
 
 
 __all__ = [
@@ -325,10 +736,16 @@ __all__ = [
     "PefHeader",
     "PefSection",
     "PefLoaderHeader",
+    "PefImportedLibrary",
+    "PefImportedSymbol",
+    "PefRelocSection",
     "PefContainer",
     "PefLoader",
+    "LoadedPef",
     "data_fork_is_pef",
     "pef_container_offset",
+    "unpack_pattern",
+    "relocate_section",
     "PEF_MAGIC",
     "SECTION_KIND_CODE",
     "SECTION_KIND_LOADER",
