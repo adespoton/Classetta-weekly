@@ -1465,6 +1465,15 @@ class Runner:
         """Call a Pascal routine in 68k code: args are (code, value) pairs
         as in trapdefs.  Registers come back as they were."""
         cpu, mem = self.cpu, self.mem
+        if getattr(self, "cpu_type", "m68k") == "ppc":
+            # Mixed mode: PPC code calling 68k code.  Save PPC state,
+            # can't actually execute 68k code without a full mixed-mode
+            # manager, so return a dummy result.  Restore PPC state so
+            # execution continues cleanly after the sc that intercepted
+            # this import.
+            ctx = cpu.context()
+            cpu.restore(ctx)
+            return 0
         ctx = cpu.context()
         if result:
             cpu.sp = cpu.sp - dispatch.SIZES[result]

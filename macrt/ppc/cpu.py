@@ -364,6 +364,23 @@ class CPU:
             self._reg_write(UC_PPC_REG_CR0 + n, value & 0xFFFFFFFF)
 
     # =====================================================================
+    # Mixed-mode context save/restore (PPC calling 68k code)
+    # =====================================================================
+
+    def context(self):
+        """Save the full PPC CPU state, for calling 68k code in mixed mode."""
+        self._sync()
+        return self.uc.context_save(), list(self._regs)
+
+    def restore(self, ctx) -> None:
+        """Restore PPC CPU state after a mixed-mode 68k call."""
+        ctx_save, regs = ctx
+        self.uc.context_restore(ctx_save)
+        self._regs = list(regs)
+        self._fresh = False
+        self._changed = False
+
+    # =====================================================================
     # Memory
     # =====================================================================
 
