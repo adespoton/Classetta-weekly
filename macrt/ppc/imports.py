@@ -918,8 +918,157 @@ def _kill_io(t, cpu):
     return 0
 
 
+def _find_folder(t, cpu):
+    # FindFolder(vRefNum, dirID, kind, create, vRefNumPtr, dirIDPtr) -> OSErr
+    # Stub: return the vRefNum and dirID as-is.
+    vref_p = _arg(cpu, 4)
+    dirid_p = _arg(cpu, 5)
+    if vref_p:
+        t.mem.w16(vref_p, _s16(_arg(cpu, 1)))
+    if dirid_p:
+        t.mem.w32(dirid_p, _arg(cpu, 2))
+    return 0
+
+
+def _h_lock_hi(t, cpu):
+    # HLockHi(Handle) -> OSErr
+    return 0
+
+
+def _inval_menu_bar(t, cpu):
+    # InvalMenuBar() -> void
+    return 0
+
+
+def _get_menu_handle(t, cpu):
+    # GetMenuHandle(menuID) -> MenuHandle
+    h = t.process.heap.new_handle(8, clear=True)
+    if h:
+        return h
+    return 0
+
+
+def _get_res_attrs(t, cpu):
+    # GetResAttrs(Handle) -> SignedByte
+    return 0
+
+
+def _res_error(t, cpu):
+    # ResError() -> OSErr
+    return 0
+
+
+def _ae_manager_info(t, cpu):
+    # AEManagerInfo(ComponentInstancePtr, AEManagerInfoPtr) -> OSErr
+    return 0
+
+
+def _ae_create_list(t, cpu):
+    # AECreateList(factoring, factoredSize, isRecord, AEDescPtr) -> OSErr
+    return 0
+
+
+def _ae_duplicate_desc(t, cpu):
+    # AEDuplicateDesc(AEDescPtr, AEDescPtr) -> OSErr
+    return 0
+
+
+def _ae_set_object_callbacks(t, cpu):
+    # AESetObjectCallbacks(...) -> OSErr
+    return 0
+
+
+def _set_menu_item_text(t, cpu):
+    # SetMenuItemText(MenuHandle, item, Str255) -> OSErr
+    return 0
+
+
+def _os_event_avail(t, cpu):
+    # OSEventAvail(eventMask, EventRecordPtr) -> Boolean
+    return 0
+
+
+def _set_rect_rgn(t, cpu):
+    # SetRectRgn(RgnHandle, short, short, short, short) -> OSErr
+    return 0
+
+
 def _unload_scrap(t, cpu):
     # UnloadScrap() -> OSErr
+    return 0
+
+
+def _new_rgn(t, cpu):
+    # NewRgn() -> RgnHandle
+    # Allocate a new empty region handle and return it.
+    from ..toolbox.memmgr import noErr
+    h = t.process.heap.new_handle(8, clear=True)
+    if h:
+        return h
+    return 0
+
+
+def _set_grow_zone(t, cpu):
+    # SetGrowZone(growZoneProc) -> OSErr
+    return 0
+
+
+def _h_set_zone(t, cpu):
+    # SetZone(zone) -> void - sets current heap zone
+    return 0
+
+
+def _new_color_dialog(t, cpu):
+    # NewColorDialog(...) -> DialogPtr - creates color dialog
+    h = t.process.heap.new_handle(8, clear=True)
+    if h:
+        return h
+    return 0
+
+
+def _pb_h_get_vol_sync(t, cpu):
+    # PBHGetVolSync(volumeParamPtr) -> OSErr
+    return 0
+
+
+def _lm_get_sf_save_disk(t, cpu):
+    # LMGetSFSaveDisk() -> Integer - vRefNum of last save disk
+    return 0
+
+
+def _pb_h_get_vol_parms_sync(t, cpu):
+    # PBHGetVolParmsSync(volumeParamPtr) -> OSErr
+    return 0
+
+
+def _get_device_list(t, cpu):
+    # GetDeviceList() -> UnitHandle - returns device list handle
+    h = t.process.heap.new_handle(4, clear=True)
+    if h:
+        return h
+    return 0
+
+
+def _pb_h_open_df_sync(t, cpu):
+    # PBHOpenDFSync(fileParamPtr) -> OSErr
+    return 0
+
+
+def _set_zone(t, cpu):
+    # SetZone(zone) -> void - sets current heap zone
+    return 0
+
+
+def _test_device_attribute(t, cpu):
+    # TestDeviceAttribute(device, attribute) -> Boolean
+    return 0
+
+
+def _get_next_device(t, cpu):
+    # GetNextDevice(device) -> UnitHandle
+    h = t.process.heap.new_handle(4, clear=True)
+    if h:
+        return h
     return 0
 
 
@@ -1686,6 +1835,30 @@ HANDLERS = {
     "PBControlAsync": _pb_control_async,
     "KillIO": _kill_io,
     "UnloadScrap": _unload_scrap,
+    "HSetZone": _h_set_zone,
+    "NewColorDialog": _new_color_dialog,
+    "PBHGetVolSync": _pb_h_get_vol_sync,
+    "LMGetSFSaveDisk": _lm_get_sf_save_disk,
+    "PBHGetVolParmsSync": _pb_h_get_vol_parms_sync,
+    "GetDeviceList": _get_device_list,
+    "PBHOpenDFSync": _pb_h_open_df_sync,
+    "SetZone": _set_zone,
+    "TestDeviceAttribute": _test_device_attribute,
+    "GetNextDevice": _get_next_device,
+    "FindFolder": _find_folder,
+    "HLockHi": _h_lock_hi,
+    "InvalMenuBar": _inval_menu_bar,
+    "GetMenuHandle": _get_menu_handle,
+    "GetResAttrs": _get_res_attrs,
+    "ResError": _res_error,
+    "AEManagerInfo": _ae_manager_info,
+    "AECreateList": _ae_create_list,
+    "AEDuplicateDesc": _ae_duplicate_desc,
+    "AESetObjectCallbacks": _ae_set_object_callbacks,
+    "SetMenuItemText": _set_menu_item_text,
+    "OSEventAvail": _os_event_avail,
+    "SetRectRgn": _set_rect_rgn,
+    "NewRgn": _new_rgn,
     "GetProcessInformation": _get_process_information,
     "GetFrontProcess": _get_front_process,
     "SameProcess": _same_process,
