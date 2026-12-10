@@ -564,7 +564,37 @@ class Display(QObject):
                         if code_secs:
                             entry = load_addr[container.sections.index(code_secs[0])]
                     proc.ppc_entry_point = entry
+                    # TOC base: point r2 into the data section so negative
+                    # TOC-relative offsets land in mapped memory.  Use the
+                    # first non-code section's base plus a safety margin.
+                    toc_base = None
+                    for sec in container.sections:
+                        if sec.section_kind == SECTION_KIND_CODE:
+                            continue
+                        size = sec.total_size or sec.unpacked_size or sec.packed_size
+                        if size == 0:
+                            continue
+                        toc_base = load_addr[container.sections.index(sec)] + 0x8000
+                        break
+                    if toc_base is not None:
+                        proc.ppc_toc_base = toc_base
                     print(f"macrt: PPC PEF loaded entry={entry:#x} sections={len(container.sections)}")
+                    # Zero non-code sections so unresolved CFM import TOC
+                    # entries read as 0 instead of garbage.  Put an
+                    # unimpErr stub at address 0 so import calls through
+                    # a zeroed TOC entry gracefully return an error
+                    # instead of faulting.
+                    for sec in container.sections:
+                        if sec.section_kind == SECTION_KIND_CODE:
+                            continue
+                        size = sec.total_size or sec.unpacked_size or sec.packed_size
+                        if size == 0:
+                            continue
+                        addr = load_addr[container.sections.index(sec)]
+                        self.system.mem.write(addr, b'\x00' * size)
+                    # unimpErr stub at address 0: li r3, -4; blr
+                    self.system.mem.w32(0, 0x3860FFFC)
+                    self.system.mem.w32(4, 0x4E800020)
             except Exception as e:
                 print(f"macrt: could not parse PEF entry point: {e}")
         self.launch_order.append(proc)

@@ -824,6 +824,7 @@ class Runner:
         # calls takes another way without making an unimplemented call.
         self.missing_asked: collections.Counter = collections.Counter()
         self.internal_error: str | None = None      # the traceback, if macrt failed running it
+        self._ppc_fault_pc: int | None = None       # last PPC fault address, to avoid retry loops
         self.temp_handles: set[int] = set()         # TempNewHandle's
         self.trace = False
         self.menu_rect = 0          # mbRect's answer while MenuSelect pulls a menu down
@@ -928,6 +929,8 @@ class Runner:
         # Set up the stack pointer and initial registers for a PPC app.
         cpu.set_r(1, 0x8000)          # stack pointer
         cpu.set_r(0, 0)                # trap number (0 = no trap yet)
+        if self.process.ppc_toc_base is not None:
+            cpu.set_r(2, self.process.ppc_toc_base)  # TOC base for CFM imports
         cpu.toolbox = self             # Runner: trap handlers reach patches, yielding, call, etc.
         self.holding = True
         try:
@@ -949,6 +952,31 @@ class Runner:
                     self.internal_error = f"PPC exception 0x{event.detail:02X}"
                     break
                 elif event.kind == "fault":
+                    # On PowerPC, unresolved CFM import stubs may try to
+                    # write to garbage addresses (TOC entries not yet
+                    # resolved).  Retry with r12 zeroed so the store lands
+                    # at address 0 (mapped RAM) and execution can continue
+                    # through the import stub.  Track the faulting PC to
+                    # avoid infinite loops on the same instruction.
+                    if self.cpu_type == "ppc" and event.detail == 6:
+                        if event.at == self._ppc_fault_pc:
+                            # Same instruction faults again: give up
+                            log.error("PPC fault at PC 0x%06X: errno %d",
+                                      event.at, event.detail)
+                            self.internal_error = f"PPC fault at 0x{event.at:06X}"
+                            break
+                        self._ppc_fault_pc = event.at
+                        cpu.set_r(12, 0)
+                        cpu.set_r(0, 0)
+                        cpu.pc = event.at  # re-execute the faulting instruction
+                        continue
+                    # Fetch faults (errno 8) on PPC: typically branching to
+                    # an unresolved import stub's return address. Stop gracefully.
+                    if self.cpu_type == "ppc" and event.detail == 8:
+                        log.error("PPC fetch fault at PC 0x%06X: unresolved import return",
+                                  event.at)
+                        self.internal_error = f"PPC fetch fault at 0x{event.at:06X}"
+                        break
                     log.error("PPC fault at PC 0x%06X: errno %d",
                               event.at, event.detail)
                     self.internal_error = f"PPC fault at 0x{event.at:06X}"

@@ -91,6 +91,7 @@ class Process:
         self.serial_number = next(_serial_numbers)
         self.launch_ticks = tick_count()
         self.ppc_entry_point: int | None = None
+        self.ppc_toc_base: int | None = None
         layout = None
         hosted = False
         if main is None:
