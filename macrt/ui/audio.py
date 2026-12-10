@@ -26,6 +26,7 @@ from array import array
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
 
+from ..audio import AudioBackend, StereoDownmixMixin
 from ..m68k.sound import RATE, SILENCE
 
 log = logging.getLogger("macrt.ui")
@@ -38,9 +39,9 @@ KEEP = 0.25                 # how much is kept for the output at most
 PUMP_MS = 10
 
 
-class HostSpeaker(QObject):
+class HostSpeaker(StereoDownmixMixin, QObject):
     """Frames, from any thread, to the host's default sound output.  Made
-    on the GUI thread."""
+    on the GUI thread.  An AudioBackend: frames, stereo samples, stop."""
 
     @classmethod
     def open(cls, parent: QObject | None = None) -> HostSpeaker | None:
@@ -50,6 +51,10 @@ class HostSpeaker(QObject):
             log.warning("no sound output: the Mac's sound won't be heard")
             return None
         return cls(device, parent)
+
+    def stop(self) -> None:
+        """Stop output and release resources (close()'s alias)."""
+        self.close()
 
     def __init__(self, device, parent: QObject | None = None):
         super().__init__(parent)

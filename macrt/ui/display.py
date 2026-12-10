@@ -516,13 +516,24 @@ class Display(QObject):
             return str(e)
 
     def _sound_outputs(self) -> list:
-        """Where the Mac's speaker goes: the host's sound output, a WAV file."""
+        """Where the Mac's speaker goes: the host's sound output (Qt, or
+        ALSA via aplay as a fallback), a WAV file.  Each output is an
+        AudioBackend: frame(samples), queue_stereo_samples(samples),
+        stop()."""
         outputs: list = []
         if self.config.sound:
             from .audio import HostSpeaker      # only now: QtMultimedia has its say as it loads
             speaker = HostSpeaker.open(self)
             if speaker is not None:
                 outputs.append(speaker)
+            else:
+                # No Qt audio device: fall back to ALSA via aplay, pure
+                # Python, no third-party C extensions.  Silent if aplay
+                # isn't available either.
+                from ..audio import AlsaAudioBackend
+                alsa = AlsaAudioBackend()
+                if alsa.available:
+                    outputs.append(alsa)
         if self.config.record_sound:
             outputs.append(WaveFile(self.config.record_sound))
         return outputs

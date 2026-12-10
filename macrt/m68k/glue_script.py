@@ -354,6 +354,14 @@ def InitDateCache(t, cache):
     return noErr
 
 
+@trap
+def ScriptUtilVerbMinus6(t, ptr):
+    """Diary 4.1 calls ScriptUtil verb -6 ($8204fffa) with a pointer to a
+    date/format record during registration validation. macrt has no
+    definition for this verb: returning noErr lets validation proceed."""
+    return noErr
+
+
 def _parsed(t, parsed, used_p: int, date_p: int, fields: tuple[int, ...]) -> int:
     """The bytes taken, and the LongDateRec's fields at those word
     offsets: only the ones the routine fills in."""

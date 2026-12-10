@@ -305,7 +305,8 @@ def pixel_matches(actual: tuple[int, int, int], expected: tuple[int, int, int],
 
 class _AudioCounter:
     """A sound output that only counts samples that aren't silence: what
-    assert_audio_during compares against (unsigned 8-bit, 128 silence)."""
+    assert_audio_during compares against (unsigned 8-bit, 128 silence).
+    An AudioBackend: frames, stereo samples, stop."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -317,8 +318,20 @@ class _AudioCounter:
             self.non_silent += len(samples) - samples.count(bytes([SILENCE]))
             self.samples += len(samples)
 
+    def queue_stereo_samples(self, samples: bytes) -> None:
+        """Interleaved unsigned 8-bit stereo samples (left, right) at
+        RATE.  Downmixes to mono and counts through frame()."""
+        if samples:
+            mono = bytes((samples[i] + samples[i + 1]) // 2
+                         for i in range(0, len(samples), 2))
+            self.frame(mono)
+
     def close(self) -> None:
         pass
+
+    def stop(self) -> None:
+        """Stop output and release resources (close()'s alias)."""
+        self.close()
 
     def snapshot(self) -> int:
         with self._lock:

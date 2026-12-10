@@ -630,7 +630,7 @@ class Speaker:
 class WaveFile:
     """Frames to a WAV file: 8-bit, at RATE.  The file is whole after each
     frame, so it can be played while the program runs, or after it's
-    stopped."""
+    stopped.  An AudioBackend: frames, stereo samples, stop."""
 
     def __init__(self, path: str):
         self._lock = threading.Lock()
@@ -644,11 +644,23 @@ class WaveFile:
             if self._wav is not None:
                 self._wav.writeframes(samples)
 
+    def queue_stereo_samples(self, samples: bytes) -> None:
+        """Interleaved unsigned 8-bit stereo samples (left, right) at
+        RATE.  Downmixes to mono and writes through frame()."""
+        if samples:
+            mono = bytes((samples[i] + samples[i + 1]) // 2
+                         for i in range(0, len(samples), 2))
+            self.frame(mono)
+
     def close(self) -> None:
         with self._lock:
             if self._wav is not None:
                 self._wav.close()
                 self._wav = None
+
+    def stop(self) -> None:
+        """Stop output and release resources (close()'s alias)."""
+        self.close()
 
 
 # =========================================================================
