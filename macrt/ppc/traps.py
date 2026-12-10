@@ -157,6 +157,42 @@ def InitCursor(cpu, trap_word):
     return 0  # noErr
 
 
+@trap(0xA86E)
+def InitGraf(cpu, trap_word):
+    """Initialise QuickDraw.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA8FF)
+def InitFonts(cpu, trap_word):
+    """Initialise the Font Manager.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA914)
+def InitWindows(cpu, trap_word):
+    """Initialise the Window Manager.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA930)
+def InitMenus(cpu, trap_word):
+    """Initialise the Menu Manager.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA962)
+def InitDialogs(cpu, trap_word):
+    """Initialise the Dialog Manager.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA9D4)
+def InitTE(cpu, trap_word):
+    """Initialise TextEdit.  No parameters, no result."""
+    return 0  # noErr
+
+
 @trap(0xA975)
 def TickCount(cpu, trap_word):
     """Return the tick count (low memory global Ticks at 0x16A)."""
@@ -229,6 +265,12 @@ __all__ = [
     "unimpErr",
     "MinusOne",
     "InitCursor",
+    "InitGraf",
+    "InitFonts",
+    "InitWindows",
+    "InitMenus",
+    "InitDialogs",
+    "InitTE",
     "TickCount",
     "GetMouse",
     "GetNextEvent",
