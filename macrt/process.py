@@ -79,7 +79,8 @@ class Process:
                  partition_size: int | None = None, app: MacFile | None = None,
                  folder: Folder | None = None, page_option: int = 0,
                  memory: int | None = None, as_panel: bool = True,
-                 code0: segload.Layout | None = None, finder_info: bytes | None = None):
+                 code0: segload.Layout | None = None, finder_info: bytes | None = None,
+                 cpu_type: str = "m68k"):
         self.system = system
         self.name = name
         self.events = events
@@ -89,23 +90,35 @@ class Process:
         self.finder_info = finder_info
         self.serial_number = next(_serial_numbers)
         self.launch_ticks = tick_count()
+        self.ppc_entry_point: int | None = None
         layout = None
         hosted = False
         if main is None:
-            # A control panel is hosted, as the Finder does, unless it's
-            # an application as well, launched as one: After Dark 3.0's
-            # file has CODE resources, and its INIT launches it.  code0 is
-            # CODE 0's layout, if the launching application has read it.
-            panel = app is not None and is_control_panel(app)
-            hosted = panel and (as_panel or not segload.has_code(app))
-            if hosted:
-                from .m68k import controlpanel
-                layout = controlpanel.LAYOUT
-            elif app is not None:
-                layout = code0 or segload.code0(app)
-            if layout is None:
-                why = segload.why_no_code(app) if app is not None else "no application"
-                raise ValueError(f"{name} has no 68k code ({why}) to run")
+            if cpu_type == "ppc":
+                # A PowerPC application: no 68k CODE resources, no A5 world.
+                # Its PEF container was loaded into guest memory by the
+                # caller; we just need a partition to run in.
+                panel = app is not None and is_control_panel(app)
+                hosted = panel and (as_panel or False)
+                if hosted:
+                    from .m68k import controlpanel
+                    layout = controlpanel.LAYOUT
+                # else: layout stays None; the PPC runner handles entry
+            else:
+                # A control panel is hosted, as the Finder does, unless it's
+                # an application as well, launched as one: After Dark 3.0's
+                # file has CODE resources, and its INIT launches it.  code0 is
+                # CODE 0's layout, if the launching application has read it.
+                panel = app is not None and is_control_panel(app)
+                hosted = panel and (as_panel or not segload.has_code(app))
+                if hosted:
+                    from .m68k import controlpanel
+                    layout = controlpanel.LAYOUT
+                elif app is not None:
+                    layout = code0 or segload.code0(app)
+                if layout is None:
+                    why = segload.why_no_code(app) if app is not None else "no application"
+                    raise ValueError(f"{name} has no 68k code ({why}) to run")
         # A negative page option, as a word, asks for the alternate screen.
         alternate = bool(page_option & 0x8000)
         self.partition = self._open_partition(partition_size, layout, memory, alternate,
@@ -131,7 +144,7 @@ class Process:
         self.files = FileManager(system.files, self.world, start)
         self.resources = ResourceManager(system, self.world, self.heap, folder, self.files)
         self.resources.init()
-        if app is not None:
+        if app is not None and cpu_type != "ppc":
             refnum = self.resources.open(app)
             if refnum < 0:
                 self.files.close_all()
@@ -157,7 +170,11 @@ class Process:
         self.cursor_obscured = False
         self.thread: threading.Thread | None = None
         self.runner: Runner | None = None
-        if layout is not None:
+        if cpu_type == "ppc":
+            from .m68k import runtime
+            self.runner = runtime.Runner(self, None, cpu_type=cpu_type)
+            main = self.runner.main
+        elif main is None:
             from .m68k import runtime
             self.runner = runtime.Runner(self, layout)
             main = self.runner.main

@@ -785,18 +785,30 @@ def finder_information(documents: list[tuple[int, File]]) -> bytes:
 
 
 class Runner:
-    """One 68k application's main loop; it is the trap context the glue
-    gets as t."""
+    """One application's main loop; it is the trap context the glue
+    gets as t.  Runs 68k code by default; with cpu_type="ppc" it runs
+    PowerPC code on the PPC CPU core instead."""
 
-    def __init__(self, process: Process, layout: Layout):
+    def __init__(self, process: Process, layout: Layout | None = None,
+                 cpu_type: str = "m68k"):
         self.process = process
         self.system = process.system
         self.mem = process.system.mem
         self.screen = process.system.screen
-        self.machine = machine_for(process.system)
-        self.cpu = self.machine.cpu
-        self.layout = layout
-        self.segments = SegmentLoader(self, layout)
+        self.cpu_type = cpu_type
+        if cpu_type == "ppc":
+            from ..ppc.cpu import CPU as PPC_CPU
+            self.cpu = PPC_CPU(self.mem)
+            self.machine = None
+            self.layout = None
+            self.segments = None
+            from ..ppc.traps import dispatcher as ppc_dispatcher
+            self.ppc_dispatcher = ppc_dispatcher
+        else:
+            self.machine = machine_for(process.system)
+            self.cpu = self.machine.cpu
+            self.layout = layout
+            self.segments = SegmentLoader(self, layout)
         self.tb: Toolbox | None = None
         self.ctx = None
         self.holding = False
@@ -843,6 +855,11 @@ class Runner:
         counting down, the retrace is pending, and the Time/Deferred
         managers have work.  The frame-phase profiling counters."""
         cpu = self.cpu
+        if self.cpu_type == "ppc":
+            return {"vbl": getattr(cpu, "vbl_counting", lambda: False)(),
+                    "retrace": bool(getattr(cpu, "retrace_pending", False)),
+                    "timers": cpu.timers_waiting() if callable(cpu.timers_waiting) else False,
+                    "deferred": False}
         return {"vbl": cpu.vbl_counting(),
                 "retrace": bool(cpu.retrace_pending),
                 "timers": cpu.timers_waiting(),
@@ -858,6 +875,9 @@ class Runner:
             toolbox.wdefs = wdefs.WindowDefinitions(self)
         self.cpu_time = thread_clock()
         self.thread_id = threading.get_ident()
+        if self.cpu_type == "ppc":
+            self._run_ppc(toolbox)
+            return
         self.machine.acquire(self)
         self.holding = True
         try:
@@ -896,6 +916,61 @@ class Runner:
                                     self.unimplemented_calls.most_common(12))
                 log.info("%s called traps macrt doesn't implement: %s",
                          self.process.name, summary)
+
+    def _run_ppc(self, toolbox: Toolbox) -> None:
+        """Run a PowerPC application.  Sets up PPC registers, enters the
+        PEF entry point, and runs the CPU loop dispatching sc traps to
+        Python Toolbox handlers."""
+        cpu = self.cpu
+        entry = self.process.ppc_entry_point
+        if entry is not None:
+            cpu.pc = entry
+        # Set up the stack pointer and initial registers for a PPC app.
+        cpu.set_r(1, 0x8000)          # stack pointer
+        cpu.set_r(0, 0)                # trap number (0 = no trap yet)
+        self.holding = True
+        try:
+            while True:
+                event = cpu.run(0xFFFFFFFF)
+                if event.kind == "trap":
+                    # Handle the system call through the PPC trap dispatcher
+                    result = self.ppc_dispatcher.dispatch(cpu, event.detail)
+                    if result is not None:
+                        cpu.set_r(3, result & 0xFFFFFFFF)  # return value in r3
+                    # cpu.pc = event.at  # _intr already advanced PC past sc
+                elif event.kind == "until":
+                    break  # reached the end
+                elif event.kind == "interrupted":
+                    break  # interrupted
+                elif event.kind == "exception":
+                    log.error("PPC exception 0x%02X at PC 0x%06X",
+                              event.detail, event.at)
+                    self.internal_error = f"PPC exception 0x{event.detail:02X}"
+                    break
+                elif event.kind == "fault":
+                    log.error("PPC fault at PC 0x%06X: errno %d",
+                              event.at, event.detail)
+                    self.internal_error = f"PPC fault at 0x{event.at:06X}"
+                    break
+        except ProcessKilled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self.internal_error = traceback.format_exc()
+        finally:
+            glue_threads.forget(self)
+            glue_process.free_temp_memory(self)
+            if self.cpu_type == "ppc":
+                pass  # PPC: no 68k device/component cleanup needed
+            else:
+                glue_devices.forget(self)
+                glue_components.forget(self)
+                self.machine.sound.forget(self)
+                self.machine.sound_manager.forget(self)
+                self.machine.reset_vectors(self.process.partition)
+                self.machine.via.main_page()
+            if self.holding:
+                self.holding = False
 
     def _start(self) -> int:
         """Registers and memory as the Segment Loader leaves them at launch."""

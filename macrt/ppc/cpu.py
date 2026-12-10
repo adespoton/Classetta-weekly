@@ -384,6 +384,14 @@ class CPU:
     def write32(self, addr: int, value: int) -> None:
         self.mem.w32(addr, value)
 
+    def vbl_counting(self) -> bool:
+        """Whether VBL tasks are counting down.  PPC: not implemented yet."""
+        return False
+
+    def deferred_waiting(self) -> bool:
+        """Whether deferred tasks are waiting.  PPC: not implemented yet."""
+        return False
+
     # =====================================================================
     # Running
     # =====================================================================
@@ -425,21 +433,14 @@ class CPU:
             held = False
             self._sync()
             self._fresh, self._live = False, True
-            # Check for sc (system call) instruction at PC before running.
-            # Unicorn's PPC emulation doesn't raise UC_HOOK_INTR for sc,
-            # so we detect it directly by reading the instruction.
-            # Execute one instruction at a time (count=1) so we can check
-            # pc for sc after each instruction.
+            # Run until PC reaches until, an sc trap, an exception, or
+            # interrupt() is called.  sc is detected by _intr (it checks
+            # pc-4 for the sc instruction word) or by _code_hook (which
+            # reads the instruction at PC).  We don't pre-check for sc
+            # here because sc may share a translation block with the
+            # preceding instruction.
             try:
-                op = self.mem.r32(pc & self.mask)
-            except Exception:
-                op = 0
-            if op == SC_INSTRUCTION:
-                self._event = Event("trap", pc, self.r(0))
-                self.pc = pc + 4  # advance past sc
-                return self._event
-            try:
-                self.uc.emu_start(pc, min(pc + 4, stop), count=1)
+                self.uc.emu_start(pc, stop, count=count)
             except UcError as e:
                 self._live = False
                 if self._event is not None:
@@ -455,29 +456,7 @@ class CPU:
                 event = self._event
                 self._event = None
                 return event
-            # Check if sc is at current PC (emu_start may have stopped
-            # right before sc, since until = pc + 4).
-            try:
-                op = self.mem.r32(pc & self.mask)
-            except Exception:
-                op = 0
-            if op == SC_INSTRUCTION:
-                self._event = Event("trap", pc, self.r(0))
-                self.pc = pc + 4
-                return self._event
-            pc_before = pc
             pc = self.pc
-            # Check if sc was just executed anywhere in [pc_before, pc).
-            # emu_start may run more than one instruction on PPC, so pc
-            # may have advanced past sc without us checking it first.
-            addr = pc - 4
-            while addr >= pc_before:
-                op = self.mem.r32(addr & self.mask)
-                if op == SC_INSTRUCTION:
-                    self._event = Event("trap", addr, self.r(0))
-                    self.pc = addr
-                    return self._event
-                addr -= 4
             if self.interrupt_requested:
                 return Event("interrupted", self.pc)
             if pc == until:
@@ -614,12 +593,14 @@ class CPU:
 
     def _intr(self, uc, intno, _data) -> None:
         """An exception or interrupt: stop the core so the runner can
-        handle it.  The sc instruction triggers UC_HOOK_INTR on PPC;
-        detect it by reading the instruction at pc and check for sc.
-        Other exceptions are bus errors, alignment faults, etc."""
+        handle it.  If _code_hook already recorded a trap (sc), don't
+        overwrite it.  Other exceptions are bus errors, alignment faults,
+        etc."""
+        if self._event is not None:
+            return          # _code_hook already handled this (sc trap)
         pc = self.pc
         try:
-            op = self.mem.r32((pc - 4) & self.mask)
+            op = self.mem.r32((pc - 4) & self.mask)   # sc: pc is past the instruction
         except Exception:
             op = 0
         if op == SC_INSTRUCTION:
@@ -627,7 +608,7 @@ class CPU:
             # The trap number is in r0 (PowerPC convention).
             trap_word = self.r(0)
             self._event = Event("trap", pc - 4, trap_word)
-            self.pc = pc  # already past sc
+            self.pc = pc      # already past sc
         else:
             self._event = Event("exception", self.pc, intno)
         self._emu_stop()

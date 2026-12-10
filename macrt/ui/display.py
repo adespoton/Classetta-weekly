@@ -508,7 +508,8 @@ class Display(QObject):
             proc = Process(self.system, name, main,
                            EventQueue(lambda: (self.system.input.position, self.input.modifiers)),
                            app=app, folder=folder, page_option=page_option, memory=memory,
-                           as_panel=as_panel, code0=code0, finder_info=finder_info)
+                           as_panel=as_panel, code0=code0, finder_info=finder_info,
+                           cpu_type=self.config.cpu_type)
         except BaseException:
             self._restore_preferences(applied)   # never launched: nothing keeps its answers
             raise
@@ -518,6 +519,36 @@ class Display(QObject):
             if record is not None:
                 from ..trace import TraceRecorder
                 proc.runner.recorder = TraceRecorder(record)
+        # For PPC apps, set the entry point from the PEF container's main offset
+        # and load its code sections into guest memory.
+        if self.config.cpu_type == "ppc" and app is not None:
+            from macrt.pef import data_fork_is_pef, PefContainer
+            try:
+                data = bytes(app.data)
+                if data_fork_is_pef(data):
+                    container = PefContainer(data)
+                    entry = container.entry_point()
+                    if entry is not None and entry != 0:
+                        proc.ppc_entry_point = entry
+                    else:
+                        code_secs = container.code_sections()
+                        if code_secs:
+                            proc.ppc_entry_point = code_secs[0].default_address
+                    if proc.ppc_entry_point is not None:
+                        code_secs = container.code_sections()
+                        if code_secs:
+                            proc.ppc_entry_point = code_secs[0].default_address
+                    if proc.ppc_entry_point is not None:
+                        for sec in container.sections:
+                            if sec.section_kind != 0:  # only code sections
+                                continue
+                            data_start = sec.container_offset
+                            sec_data = container.data[data_start:data_start + sec.packed_size]
+                            sec_data = sec_data + b'\x00' * (sec.unpacked_size - len(sec_data))
+                            dest = sec.default_address
+                            self.system.mem.write(dest, sec_data[:sec.unpacked_size])
+            except Exception as e:
+                print(f"macrt: could not parse PEF entry point: {e}")
         self.launch_order.append(proc)
         self.processes.append(proc)
         self.switch_to(proc)

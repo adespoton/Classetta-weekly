@@ -426,6 +426,10 @@ def _target_error(f: MacFile) -> str | None:
         return (f"{f.name}'s resource fork is in its data fork: it was copied "
                 "by something that didn't keep its two forks apart.")
     if not f.rsrc:
+        # A PEF (PowerPC executable) has its code in the data fork and may
+        # not have a resource fork at all.  Allow it for PPC launches.
+        if f.data[:8] == b"Joy!peff":
+            return None
         return (f"{f.name} has no resource fork. A Mac file has to travel in a "
                 "form that keeps it: MacBinary, BinHex, AppleDouble or a disk image.")
     if not is_fork(f.rsrc):
