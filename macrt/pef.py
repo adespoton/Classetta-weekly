@@ -656,11 +656,11 @@ class PefLoader:
     (stubs, data) is the caller's side of CFM; this loader only runs
     the relocation program that writes those addresses in."""
 
-    def load(self, container: PefContainer, mem,
-             import_values: list[int], base_address: int = 0x10000) -> LoadedPef:
-        """Load, relocate, and write the sections; return where they
-        landed.  ``mem`` needs ``write(addr, bytes)`` and ``r32(addr)``."""
-        loader = container.loader
+    def layout(self, container: PefContainer,
+               base_address: int = 0x10000) -> tuple[dict[int, int], int]:
+        """Where the instantiated sections will sit, contiguously from
+        ``base_address`` honoring alignments: (section index -> guest
+        address, first address past the last section)."""
         load_addrs: dict[int, int] = {}
         cursor = base_address
         for index, sec in enumerate(container.sections):
@@ -670,6 +670,27 @@ class PefLoader:
             cursor = _align_up(cursor, align)
             load_addrs[index] = cursor
             cursor += max(sec.total_size, sec.unpacked_size)
+        return load_addrs, cursor
+
+    def toc_base(self, container: PefContainer,
+                 load_addrs: dict[int, int]) -> int | None:
+        """The TOC anchor for a layout: the first instantiated data
+        section (kind 1 or 6).  Routine descriptors' TOC words and the
+        initial r2 both point here."""
+        for index in sorted(load_addrs):
+            if container.sections[index].section_kind in (
+                    SECTION_KIND_CODE, SECTION_KIND_LOADER,
+                    SECTION_KIND_DEBUG):
+                continue
+            return load_addrs[index]
+        return None
+
+    def load(self, container: PefContainer, mem,
+             import_values: list[int], base_address: int = 0x10000) -> LoadedPef:
+        """Load, relocate, and write the sections; return where they
+        landed.  ``mem`` needs ``write(addr, bytes)`` and ``r32(addr)``."""
+        loader = container.loader
+        load_addrs, cursor = self.layout(container, base_address)
 
         def adjust(index: int) -> int:
             if index not in load_addrs:
@@ -698,14 +719,7 @@ class PefLoader:
                 mem.write(load_addrs[index], bytes(image))
 
         # TOC anchor: the first instantiated data section (kind 1 or 6).
-        toc_base = None
-        for index in sorted(load_addrs):
-            if container.sections[index].section_kind in (
-                    SECTION_KIND_CODE, SECTION_KIND_LOADER,
-                    SECTION_KIND_DEBUG):
-                continue
-            toc_base = load_addrs[index]
-            break
+        toc_base = self.toc_base(container, load_addrs)
 
         # Entry: the loader's main (section, offset).  Code section:
         # start there.  Anything else holds a routine descriptor

@@ -523,7 +523,8 @@ class Display(QObject):
         # not start at byte 0 of the data fork) and load its sections into
         # guest memory at their preferred addresses.
         if self.config.cpu_type == "ppc" and app is not None:
-            from macrt.pef import pef_container_offset, PefContainer, SECTION_KIND_CODE
+            from macrt.pef import PefContainer, PefLoader, pef_container_offset
+            from macrt.ppc.imports import build_import_space
             try:
                 data = bytes(app.data)
                 off = pef_container_offset(data)
@@ -531,72 +532,43 @@ class Display(QObject):
                     print("macrt: no PEF container in data fork")
                 else:
                     container = PefContainer(data[off:])
-                    # CFM relocates sections to distinct addresses; macrt's
-                    # PEF headers default every section to address 0, which
-                    # would make code and data overlap.  Load them contiguously
-                    # from 0x10000 (above the exception vectors and the
-                    # initial stack at 0x8000) and remember where each landed.
-                    load_addr = {}
-                    cursor = 0x10000
-                    for index, sec in enumerate(container.sections):
-                        size = sec.total_size or sec.unpacked_size or sec.packed_size
-                        if size == 0:
-                            continue
-                        addr = (cursor + 15) & ~15
-                        data_start = sec.container_offset
-                        sec_data = container.data[data_start:data_start + sec.packed_size]
-                        if len(sec_data) < sec.unpacked_size:
-                            sec_data = sec_data + b'\x00' * (sec.unpacked_size - len(sec_data))
-                        self.system.mem.write(addr, sec_data[:sec.unpacked_size])
-                        load_addr[index] = addr
-                        cursor = addr + size
-                    # Entry point: main section's actual address + main offset,
-                    # but only if main_section holds code (some PEFs record a
-                    # data-section routine descriptor there).
-                    entry = None
-                    if container.loader is not None and container.loader.main_section >= 0 \
-                            and container.loader.main_section < len(container.sections):
-                        ms = container.sections[container.loader.main_section]
-                        if ms.section_kind == SECTION_KIND_CODE:
-                            entry = load_addr[container.loader.main_section] + container.loader.main_offset
-                    if not entry:
-                        code_secs = container.code_sections()
-                        if code_secs:
-                            entry = load_addr[container.sections.index(code_secs[0])]
-                    proc.ppc_entry_point = entry
-                    # TOC base: point r2 into the data section so negative
-                    # TOC-relative offsets land in mapped memory.  Use the
-                    # first non-code section's base plus a safety margin.
-                    toc_base = None
-                    for sec in container.sections:
-                        if sec.section_kind == SECTION_KIND_CODE:
-                            continue
-                        size = sec.total_size or sec.unpacked_size or sec.packed_size
-                        if size == 0:
-                            continue
-                        toc_base = load_addr[container.sections.index(sec)] + 0x8000
-                        break
-                    if toc_base is not None:
-                        proc.ppc_toc_base = toc_base
-                    print(f"macrt: PPC PEF loaded entry={entry:#x} sections={len(container.sections)}")
-                    # Zero non-code sections so unresolved CFM import TOC
-                    # entries read as 0 instead of garbage.  Put an
-                    # unimpErr stub at address 0 so import calls through
-                    # a zeroed TOC entry gracefully return an error
-                    # instead of faulting.
-                    for sec in container.sections:
-                        if sec.section_kind == SECTION_KIND_CODE:
-                            continue
-                        size = sec.total_size or sec.unpacked_size or sec.packed_size
-                        if size == 0:
-                            continue
-                        addr = load_addr[container.sections.index(sec)]
-                        self.system.mem.write(addr, b'\x00' * size)
-                    # unimpErr stub at address 0: li r3, -4; blr
-                    self.system.mem.w32(0, 0x3860FFFC)
-                    self.system.mem.w32(4, 0x4E800020)
+                    mem = self.system.mem
+                    loader = PefLoader()
+                    # The PEF loads into one heap block of the app's
+                    # partition, the way the CFM loader allocates from
+                    # the heap: sections first (their layout fixes the
+                    # TOC), then the import region, then stack room.
+                    # (A fixed low address would land inside the heap
+                    # and overwrite the resource map and allocations
+                    # Process already made there.)
+                    symbols = container.imported_symbols()
+                    _, span = loader.layout(container, 0)
+                    span += 32 + len(symbols) * 64 + 16
+                    block = proc.heap.new_ptr(span, clear=True)
+                    if not block:
+                        raise ValueError("no room in the heap for the PEF")
+                    base = (block + 15) & ~15
+                    layout, sections_end = loader.layout(container, base)
+                    toc_base = loader.toc_base(container, layout)
+                    space = build_import_space(mem, symbols, toc_base,
+                                               sections_end)
+                    loaded = loader.load(container, mem, space.values, base)
+                    proc.ppc_stub_map = space.stub_map
+                    proc.ppc_exit_stub = space.exit_stub
+                    proc.ppc_trap_stub = space.trap_stub
+                    proc.ppc_entry_point = loaded.entry_pc or None
+                    proc.ppc_toc_base = loaded.toc_base
+                    # The guest stack is the partition stack area
+                    # (ApplLimit..CurStackBase), not room in the PEF
+                    # block: expandable by the guest's SetApplLimit and
+                    # not charged against the heap the PEF loads into.
+                    proc.ppc_stack_top = proc.partition.stack_base & ~15
+                    proc.ppc_stack_bottom = proc.heap.limit
+                    print(f"macrt: PPC PEF loaded entry={loaded.entry_pc:#x} "
+                          f"toc={loaded.toc_base} imports={len(space.values)} "
+                          f"sections={len(container.sections)}")
             except Exception as e:
-                print(f"macrt: could not parse PEF entry point: {e}")
+                print(f"macrt: could not load PEF: {e}")
         self.launch_order.append(proc)
         self.processes.append(proc)
         self.switch_to(proc)

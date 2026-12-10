@@ -228,33 +228,35 @@ Robustness improvements identified by comparing macrt with ROMAW
   Controller, Sheepshead 1.1.3, JewelCaseIllustrator 1.9.5,
   Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
 
-- [ ] **PowerPC applications do not run to a usable state.** PEF containers
-  parse and load (sections at distinct addresses from `0x10000`, entry
-  honoured, TOC base set from the data section — commit `4f096fa`), and
-  PowerLisp 2.01 FAT loads and dispatches traps before stopping cleanly
-  on an unresolved import. The four PPC-only samples still do not reach
-  a window. Root cause is the missing CFM loader: no PEF relocation
-  interpreter and no import binding. The entry point is a TOC switch
-  vector (FinderMind section 0 +0: `lwz r12,0x1e48(r2); lwz r0,0(r12);
-  lwz r2,4(r12); mtctr r0; bctr`) that needs the loader to fill routine
-  descriptors and the import vector in the data section from the
-  relocation stream (loader header `relocInstrOffset`) and the imported
-  library/symbol names in the loader strings. macrt's placeholder setup
-  (r2 = data section + 0x8000, data sections zeroed, an `li r3,-4; blr`
-  stub at address 0) actively cascades: a zeroed TOC slot gives
-  r12 = 0, r0 then reads the stub word `0x3860FFFC` as a code pointer,
-  and `bctr` fetch-faults at `0x3860FFFC`. Outcomes today: FinderMind
-  Controller faults `PPC fetch fault at 0x3860FFFC`; Sheepshead 1.1.3
-  faults `PPC exception 0x60`; JewelCaseIllustrator 1.9.5 and Word Merge
-  Pro 1.0.1 Demo load and run but show no window. What's needed:
-  interpret the PEF relocation stream, parse imported libraries/symbols,
-  fill descriptors/import vector with per-import trampolines that
-  dispatch to the PPC trap handlers by name, and set r2 to the real TOC
-  base. Until execution reaches the application's main loop, no PPC
-  registration check can be reversed under macrt.
-  Samples: FinderMind Controller (`findermindcont.hqx`), Sheepshead
-  1.1.3 (`SheepsheadShareware113.hqx`), JewelCaseIllustrator 1.9.5,
-  Word Merge Pro 1.0.1 Demo (Garden mirror `.sit` files).
+- [x] **PowerPC applications run to a usable state.** PEF container header
+  parse corrected; `unpack_pattern` (kinds 0-4), `relocate_section`, and
+  `PefLoader.load()` returning `LoadedPef` (commit `d1869a6`); CFM loader
+  header/pattern unpack/relocation program. PEF loads into one heap block
+  of the app's partition; import space with per-import stub + descriptor;
+  stub `sc` interception in `_run_ppc`; `dispatch_import` re-raises
+  `ProcessKilled`; `BuildImportSpace`; `HANDLERS` 244 entries (commit
+  `macrt/ppc/imports.py`). PPC model `mmu_32_bit=True`; world switch in
+  `_run_ppc`; PPC handlers use `t.process.world.r32/w32`; `SetApplLimit`
+  clamps to stack; `MaxApplZone` = `heap.grow(limit)`.
+  Endpoints validated under survey `one` (Garden mirror `.sit` files):
+  - JewelCaseIllustrator 1.9.5: runs; SuperCard dialog DLOG/DITL 600
+    renders, "Never heard of that handler." modal is dismissible
+    (`on mouseUp` script semantics live in SuperCard, not macrt).
+  - Sheepshead 1.1.3: quits after splash (`DrawString` → `ExitToShell`);
+    no unimplemented imports remain.
+  - Word Merge Pro 1.0.1 Demo: quits cleanly after `CustomGetFile`
+    unimplemented (Standard File/component semantics would be needed to
+    proceed past it).
+  - FinderMind Controller: quits cleanly via STRuntime stand-ins
+    (minimal framework fragments; no real window).
+  Stack: `StackSpace` = bytes below SP down to ApplLimit; stack is the
+  partition stack area (ApplLimit..CurStackBase), not room in the PEF
+  block (`+16` only). `TickCount` for PPC-only runs uses the host tick
+  clock; `SysEvtMask` defaults `0xFFEF`. `GetIndResource`/`Get1IndResource`
+  return the handle in r3 (not arg3). `GetVol` PPC order = name (r3),
+  vref short (r4); `FSOpen` uses `fsRdWrPerm=3`. Debug prints in
+  `macrt/ppc/imports.py` and `macrt/process.py` are gated behind
+  `MACRT_PPC_TRACE`.
 
 - [ ] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
   Given the data-fork file plus its `._` resource-fork sidecar, the

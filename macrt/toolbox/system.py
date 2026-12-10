@@ -250,7 +250,9 @@ MODELS = {
         slots=True,
         adb=True,
         toolbox_traps=0,   # PPC doesn't use A-line traps
-        mmu_32_bit=False,
+        mmu_32_bit=True,   # a Power Mac is a 32-bit machine: handle master
+                           # pointers are clean addresses, no flag byte
+                           # over the high bits a PPC dereference would read
         cpu_core=None,     # PPC uses Unicorn UC_ARCH_PPC, not M68K
     ),
 }

@@ -67,7 +67,10 @@ def message(t, w: WindowRecord, msg: int, param: int = 0) -> int:
     chExtra and pnLocHFrac (Inside Macintosh V-62), so for wCalcRgns they
     hold the PixMap's bounds while it runs (Stratego's)."""
     at = entry(t, w)
-    if not at:
+    if not at or getattr(t, "cpu_type", None) == "ppc":
+        # A PowerPC guest has no 68k core to call a (68k) WDEF on — that
+        # would be Mixed Mode.  Its windows keep the regions WindowRecord
+        # made by default and the host draws the frame.
         return 0
     with nullcontext() if t.holding else t.resumed():
         var = t.mem.r32(t.process.partition.a5) & t.mem.system.addr_mask     # thePort
@@ -98,7 +101,7 @@ def refresh(t) -> None:
     """Shape and draw the windows whose frames need it, unless this is
     a WDEF's own call or interrupts are masked."""
     due = t.process.frames_due
-    if not due or t.in_wdef or t.cpu.sr & INTERRUPT_MASK:
+    if not due or t.in_wdef or getattr(getattr(t, "cpu", None), "sr", 0) & INTERRUPT_MASK:
         return
     while due:
         w = due.pop()

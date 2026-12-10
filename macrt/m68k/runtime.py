@@ -804,6 +804,12 @@ class Runner:
             self.segments = None
             from ..ppc.traps import dispatcher as ppc_dispatcher
             self.ppc_dispatcher = ppc_dispatcher
+            # A PPC-only run never builds the 68k Machine whose init
+            # leaves the system event mask at "everything but keyUp";
+            # without it EventQueue.post discards every host click/key.
+            if not self.mem.r16(lowmem.SysEvtMask):
+                self.mem.w16(lowmem.SysEvtMask, 0xFFEF)
+                self.mem.w8(lowmem.SEvtEnb, 0xFF)
         else:
             self.machine = machine_for(process.system)
             self.cpu = self.machine.cpu
@@ -927,16 +933,42 @@ class Runner:
         if entry is not None:
             cpu.pc = entry
         # Set up the stack pointer and initial registers for a PPC app.
-        cpu.set_r(1, 0x8000)          # stack pointer
+        # The stack grows down from above the CFM import region; LR
+        # starts at the exit stub, so a main that simply returns ends
+        # the run instead of branching to zero.
+        cpu.set_r(1, self.process.ppc_stack_top or 0x8000)
         cpu.set_r(0, 0)                # trap number (0 = no trap yet)
         if self.process.ppc_toc_base is not None:
             cpu.set_r(2, self.process.ppc_toc_base)  # TOC base for CFM imports
+        if self.process.ppc_exit_stub is not None:
+            cpu.set_lr(self.process.ppc_exit_stub)
         cpu.toolbox = self             # Runner: trap handlers reach patches, yielding, call, etc.
         self.holding = True
+        # The guest sees its own switched low-memory globals (ApplLimit,
+        # CurStackBase, resource-map handles, ...), as under Machine.acquire
+        # for a 68k guest; without this it reads whatever another process
+        # left in raw memory.  Handlers use t.process.world for the same
+        # values, so both views agree.
+        self.process.world.switch_in()
         try:
             while True:
                 event = cpu.run(0xFFFFFFFF)
                 if event.kind == "trap":
+                    # A synthesized CFM import stub traps here first:
+                    # its sc carries no trap word, the stub address
+                    # names the import.  Dispatch by name, result in
+                    # r3, and return to the caller's LR.
+                    info = self.process.ppc_stub_map.get(event.at)
+                    if info is not None:
+                        from ..ppc.imports import dispatch_import
+                        result = dispatch_import(self, cpu, info)
+                        if result is None:
+                            break       # main returned, or ExitToShell
+                        cpu.set_r(3, result & 0xFFFFFFFF)
+                        if not cpu.lr:
+                            break
+                        cpu.pc = cpu.lr
+                        continue
                     # Handle the system call through the PPC trap dispatcher
                     result = self.ppc_dispatcher.dispatch(cpu, event.detail)
                     if result is not None:
@@ -987,6 +1019,7 @@ class Runner:
             traceback.print_exc()
             self.internal_error = traceback.format_exc()
         finally:
+            self.process.world.switch_out()
             glue_threads.forget(self)
             glue_process.free_temp_memory(self)
             if self.cpu_type == "ppc":
@@ -1560,7 +1593,9 @@ class Runner:
         """Let other applications run while this one waits, and its ticks
         go on.  A task that waits at a tick keeps the processor, as with
         interrupts masked: the application's own code mustn't run under it."""
-        if self.machine.ticking():
+        if self.machine is None or self.machine.ticking():
+            # A PowerPC guest has its own CPU core and thread: waiting
+            # in its event queue blocks the thread, nothing to share.
             yield
             return
         self.machine.idle(self)
@@ -1580,7 +1615,7 @@ class Runner:
         """Inside yielding: hold the machine again to run 68k code.  If
         that fails, it stays held, as after any other trap.  The ticker,
         running the application's code at a tick, has it already."""
-        if self.machine.ticking():
+        if self.machine is None or self.machine.ticking():
             yield
             return
         self.machine.acquire(self)

@@ -92,6 +92,15 @@ class Process:
         self.launch_ticks = tick_count()
         self.ppc_entry_point: int | None = None
         self.ppc_toc_base: int | None = None
+        # CFM import binding for a PowerPC guest: stub address ->
+        # ImportInfo (macrt.ppc.imports), the exit stub main returns
+        # to, and where its stack starts.
+        self.ppc_stub_map: dict = {}
+        self.ppc_exit_stub: int | None = None
+        self.ppc_trap_stub: int | None = None
+        self.ppc_stack_top: int | None = None
+        self.ppc_stack_bottom: int | None = None
+        self.ppc_import_seen: set = set()
         layout = None
         hosted = False
         if main is None:
@@ -145,9 +154,17 @@ class Process:
         self.files = FileManager(system.files, self.world, start)
         self.resources = ResourceManager(system, self.world, self.heap, folder, self.files)
         self.resources.init()
-        if app is not None and cpu_type != "ppc":
+        if app is not None:
+            # A PowerPC app's resources open the same way: its CFM
+            # libraries call GetResource against this chain from the
+            # first instructions.
             refnum = self.resources.open(app)
-            if refnum < 0:
+            if __import__("os").environ.get("MACRT_PPC_TRACE"):
+                print(f"PPCRESOPEN {app.name} -> refnum={refnum} "
+                      f"err={self.resources.error} "
+                      f"maps={[m.refnum for m in self.resources.maps()]}",
+                      flush=True)
+            if refnum < 0 and cpu_type != "ppc":
                 self.files.close_all()
                 system.close_partition(self.partition)
                 raise ValueError(f"{app.name!r} has no usable resource fork "
