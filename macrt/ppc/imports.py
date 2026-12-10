@@ -855,6 +855,52 @@ def _fs_close(t, cpu):
         return e.code
 
 
+def _open_driver(t, cpu):
+    # OpenDriver(name: Ptr, refNum: Ptr) -> OSErr
+    # Open a device driver; store a refNum at *refNum and return noErr.
+    refnum_p = _arg(cpu, 2)
+    if refnum_p:
+        t.mem.w16(refnum_p, 1)        # driver refNum 1
+    return 0
+
+
+def _control(t, cpu):
+    # Control(paramBlock: CntrlParamPtr) -> OSErr
+    # Device driver control call; no-op here, return noErr.
+    return 0
+
+
+def _pb_read_sync(t, cpu):
+    # PBReadSync(refNum, countPtr, buffer) -> OSErr
+    # Read from a driver; nothing to read, return eofErr.
+    from ..toolbox.files import eofErr
+    return eofErr
+
+
+def _pb_write_sync(t, cpu):
+    # PBWriteSync(refNum, countPtr, buffer) -> OSErr
+    # Write to a driver; pretend it succeeded.
+    count_p = _arg(cpu, 2)
+    if count_p:
+        t.mem.w32(count_p, _s32(t.mem.r32(count_p)))
+    return 0
+
+
+def _pb_control_sync(t, cpu):
+    # PBControlSync(paramBlockPtr) -> OSErr
+    return 0
+
+
+def _pb_control_async(t, cpu):
+    # PBControlAsync(paramBlockPtr) -> OSErr
+    return 0
+
+
+def _kill_io(t, cpu):
+    # KillIO(refNum) -> OSErr
+    return 0
+
+
 def _fs_make_fsspec(t, cpu):
     # FSMakeFSSpec(vRefNum, dirID, fileName, FSSpec*): the PPC FSSpec is
     # long vRefNum, long parID, Str63 name — not the 68k glue's packed
@@ -1534,7 +1580,13 @@ HANDLERS = {
     "StackSpace": _stack_space, "StdBits": _std_bits, "ShowHide": _no_op,
     "GetGDevice": _get_gdevice, "SetGDevice": _set_gdevice,
     "NewGWorld": _new_gworld, "DisposeGWorld": _dispose_gworld,
-    "OpenDriver": _no_op,
+    "OpenDriver": _open_driver,
+    "Control": _control,
+    "PBReadSync": _pb_read_sync,
+    "PBWriteSync": _pb_write_sync,
+    "PBControlSync": _pb_control_sync,
+    "PBControlAsync": _pb_control_async,
+    "KillIO": _kill_io,
     "GetNewDialog": _get_new_dialog, "DisposeDialog": _dispose_dialog,
     "CloseDialog": _close_dialog, "ModalDialog": _modal_dialog,
     "GetDialogItem": _get_dialog_item, "SetDialogItem": _set_dialog_item,
