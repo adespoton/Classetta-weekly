@@ -434,11 +434,11 @@ class CPU:
             self._sync()
             self._fresh, self._live = False, True
             # Run until PC reaches until, an sc trap, an exception, or
-            # interrupt() is called.  sc is detected by _intr (it checks
-            # pc-4 for the sc instruction word) or by _code_hook (which
-            # reads the instruction at PC).  We don't pre-check for sc
-            # here because sc may share a translation block with the
-            # preceding instruction.
+            # interrupt() is called.  sc is detected by _intr via
+            # UC_HOOK_INTR with intno==PPC_EXC_SYSCALL (8); PC is already
+            # past sc when _intr fires.  We don't pre-check for sc here
+            # because sc may share a translation block with the preceding
+            # instruction.
             try:
                 self.uc.emu_start(pc, stop, count=count)
             except UcError as e:
@@ -593,44 +593,22 @@ class CPU:
 
     def _intr(self, uc, intno, _data) -> None:
         """An exception or interrupt: stop the core so the runner can
-        handle it.  If _code_hook already recorded a trap (sc), don't
-        overwrite it.  Other exceptions are bus errors, alignment faults,
-        etc."""
-        if self._event is not None:
-            return          # _code_hook already handled this (sc trap)
-        pc = self.pc
-        try:
-            op = self.mem.r32((pc - 4) & self.mask)   # sc: pc is past the instruction
-        except Exception:
-            op = 0
-        if op == SC_INSTRUCTION:
-            # sc: the return address is in LR, and MSR has been updated.
-            # The trap number is in r0 (PowerPC convention).
+        handle it.  sc on PPC delivers intno==8 with PC already advanced
+        past the sc instruction (per Unicorn PPC semantics).  Other
+        exceptions are bus errors, alignment faults, etc."""
+        if intno == PPC_EXC_SYSCALL:
+            # sc: PC already points past the instruction.  The trap
+            # number is in r0 (PowerPC convention for system calls).
             trap_word = self.r(0)
-            self._event = Event("trap", pc - 4, trap_word)
-            self.pc = pc      # already past sc
+            self._event = Event("trap", self.pc - 4, trap_word)
         else:
             self._event = Event("exception", self.pc, intno)
         self._emu_stop()
 
     def _code_hook(self, uc, address: int, size: int, _data) -> None:
-        """Check for sc (system call) instruction at PC.  Unicorn's PPC
-        emulation doesn't raise UC_HOOK_INTR for sc, so we detect it
-        directly by reading the instruction word."""
-        pc = self.pc
-        if address == pc:
-            try:
-                op = self.mem.r32(pc & self.mask)
-            except Exception:
-                return
-            if op == SC_INSTRUCTION:
-                # sc: the return address is in LR, and MSR has been updated.
-                # The trap number is in r0 (PowerPC convention).
-                # The runner handles the system call and sets PC back to LR+4.
-                trap_word = self.r(0)
-                self._event = Event("trap", pc, trap_word)
-                self.pc = pc + 4  # advance past sc
-                self._emu_stop()  # stop emulation so run() can return
+        """Unused for PPC trap detection; sc is handled by UC_HOOK_INTR
+        (intno==PPC_EXC_SYSCALL).  Kept for API parity with the 68k core."""
+        pass
 
     def _tlb_fill(self, uc, vaddr: int, access: int, entry, _data) -> bool:
         """A page fault: map the page in, as PowerPC Macs see it.  The
