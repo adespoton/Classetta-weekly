@@ -928,6 +928,7 @@ class Runner:
         # Set up the stack pointer and initial registers for a PPC app.
         cpu.set_r(1, 0x8000)          # stack pointer
         cpu.set_r(0, 0)                # trap number (0 = no trap yet)
+        cpu.toolbox = self             # Runner: trap handlers reach patches, yielding, call, etc.
         self.holding = True
         try:
             while True:

@@ -23,9 +23,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("macrt.traps.ppc")
 
-# Trap numbers that PowerPC applications commonly use.  These match the
-# 68k trap word's low bits: the trap word is 0xA800 | toolbox_trap or
-# 0xA000 | os_trap, and the low bits are the same number.
+# Trap numbers that PowerPC applications commonly use: the full trap
+# word (0xA800 | toolbox_trap or 0xA000 | os_trap), passed in r0 by the
+# caller before the sc instruction.
 unimpErr = -4
 
 
@@ -43,9 +43,9 @@ class TrapDispatcher:
         self._unimplemented: set[int] = set()
 
     def register(self, trap: int, handler: Callable) -> None:
-        """Register ``handler`` for ``trap`` (the low bits of the trap
-        word, e.g. 0xA0 for GetNextEvent)."""
-        self._handlers[trap & 0x3FF] = handler
+        """Register ``handler`` for ``trap`` (the full trap word, e.g.
+        0xA860 for WaitNextEvent, 0xA03B for Delay)."""
+        self._handlers[trap] = handler
 
     def dispatch(self, cpu: "CPU", trap_word: int) -> int | None:
         """Dispatch trap ``trap_word`` on ``cpu``.  On PowerPC, the trap
@@ -53,13 +53,13 @@ class TrapDispatcher:
         instruction), not encoded in the instruction word itself.
         Returns the result to place in r3, or None if the trap should
         stop the application."""
-        trap = cpu.r(0) & 0x3FF  # trap number is in r0, low 10 bits
+        trap = cpu.r(0)  # trap number is in r0, full trap word
         handler = self._handlers.get(trap)
         if handler is None:
             if trap not in self._unimplemented:
                 self._unimplemented.add(trap)
                 log.warning("unimplemented PPC trap: 0x%08X (selector 0x%03X)",
-                            trap_word, trap)
+                            trap_word, trap & 0x3FF)
             return unimpErr
         try:
             return handler(cpu, trap_word)
@@ -116,10 +116,122 @@ def trap_word_from_instruction(cpu: "CPU", pc: int) -> int | None:
     return None
 
 
+# =========================================================================
+# PowerPC Toolbox trap handlers (Inside Macintosh)
+#
+# PowerPC calling convention: parameters in r3-r10, result in r3.
+# The trap number (full trap word, e.g. 0xA860) is in r0.
+# Handlers receive (cpu, trap_word) and reach the Toolbox via cpu.toolbox,
+# which is the Runner: it has .tb (Toolbox API), .mem (RAM), .process
+# (Process), .system (System), .write_event(), .set_point().
+# =========================================================================
+
+from ..toolbox import lowmem  # noqa: E402  (imported low to avoid circularity)
+from ..m68k.glue_common import _port  # noqa: E402
+
+
+def _write_event_record(mem, p: int, what: int, message: int, when: int,
+                        where_v: int, where_h: int, modifiers: int) -> None:
+    """Write a 16-byte EventRecord at ``p``: what, message, when,
+    where (Point), modifiers.  No-op if ``p`` is 0."""
+    if not p:
+        return
+    mem.w16(p, what)
+    msg = message.addr if hasattr(message, "addr") else int(message or 0)
+    mem.w32(p + 2, msg)
+    mem.w32(p + 6, when)
+    mem.w16(p + 10, where_v)
+    mem.w16(p + 12, where_h)
+    mem.w16(p + 14, modifiers)
+
+
+@trap(0xA89F)
+def MinusOne(cpu, trap_word):
+    """Returns -1 (0xFFFFFFFF).  The simplest Toolbox trap."""
+    return 0xFFFFFFFF
+
+
+@trap(0xA850)
+def InitCursor(cpu, trap_word):
+    """Initialise the cursor to the arrow.  No parameters, no result."""
+    return 0  # noErr
+
+
+@trap(0xA975)
+def TickCount(cpu, trap_word):
+    """Return the tick count (low memory global Ticks at 0x16A)."""
+    t = cpu.toolbox
+    t.process.events.timed()
+    return t.mem.r32(lowmem.Ticks) & 0xFFFFFFFF
+
+
+@trap(0xA972)
+def GetMouse(cpu, trap_word):
+    """Return the mouse location (global coordinates) at the Point
+    addressed by r3.  Convert to local coordinates if a port exists."""
+    t = cpu.toolbox
+    p = cpu.r(3)
+    if not p:
+        return 0
+    pt = t.mem.r_point(lowmem.Mouse)
+    port = _port(t)
+    if port is not None:
+        pt = port.global_to_local(pt)
+    t.set_point(p, pt)
+    return 0  # noErr
+
+
+@trap(0xA970)
+def GetNextEvent(cpu, trap_word):
+    """Get the next event matching the mask in r3, write it to the
+    EventRecord at the address in r4.  Returns non-zero if an event
+    was found, zero if none."""
+    t = cpu.toolbox
+    mask = cpu.r(3)
+    event_p = cpu.r(4)
+    got, ev = t.tb.GetNextEvent(mask & 0xFFFF)
+    t.write_event(event_p, ev)
+    return 1 if got else 0
+
+
+@trap(0xA971)
+def EventAvail(cpu, trap_word):
+    """Check for an event matching the mask in r3 without removing it,
+    write it to the EventRecord at the address in r4.  Returns Boolean."""
+    t = cpu.toolbox
+    mask = cpu.r(3)
+    event_p = cpu.r(4)
+    got, ev = t.process.events.peek(mask & 0xFFFF, t.tb._next_update)
+    t.write_event(event_p, ev)
+    return 1 if got else 0
+
+
+@trap(0xA860)
+def WaitNextEvent(cpu, trap_word):
+    """Wait for the next event matching the mask in r3, with sleep
+    ticks in r5 and mouse region at r6.  Write the event to the
+    EventRecord at r4.  Returns Boolean."""
+    t = cpu.toolbox
+    mask = cpu.r(3)
+    event_p = cpu.r(4)
+    sleep = cpu.r(5)
+    # mouse_rgn (r6) is ignored for now: no mouse-moved events
+    got, ev = t.tb.WaitNextEvent(mask & 0xFFFF, sleep, None)
+    t.write_event(event_p, ev)
+    return 1 if got else 0
+
+
 __all__ = [
     "TrapDispatcher",
     "dispatcher",
     "trap",
     "trap_word_from_instruction",
     "unimpErr",
+    "MinusOne",
+    "InitCursor",
+    "TickCount",
+    "GetMouse",
+    "GetNextEvent",
+    "EventAvail",
+    "WaitNextEvent",
 ]

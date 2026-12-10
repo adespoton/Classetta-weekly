@@ -207,6 +207,7 @@ class CPU:
         self.timers_waiting: Callable[[], bool] = lambda: False    # Time Manager tasks
         self.sound_waiting: Callable[[], bool] = lambda: False     # the Sound Driver, the speaker
 
+        self.toolbox: object | None = None     # the Toolbox this CPU's traps run against
         self.short_frames = False       # unused on PPC; kept for API parity
         self._counting = False          # whether the last run was in slices
         self._ticked = float("-inf")    # when a run last had a reason to be
