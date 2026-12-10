@@ -248,3 +248,19 @@ Robustness improvements identified by comparing macrt with ROMAW
   random generation is only exercised host-side.
   Sample: BSNG 2.6 with a `SNpl`/`BSNG` plugin loaded (e.g. the
   PowerLisp plugin, code `PARIS`).
+
+- [ ] **On-disk catalog IDs are not preserved when a volume loads.**
+  `Volume.add` assigns fresh sequential cnids from `FIRST_CNID` (16)
+  to any node with `cnid == 0`, and the machfs `OnDisk` objects macrt
+  adopts carry no cnid, so every file's real catalog ID is lost.
+  Software that compares its own cnid against a baked-in value then
+  misbehaves. Sample: HAND-Off II 2.2.5 installer
+  (`Hand-Off_II_2.2.5.sit`, Garden mirror): CODE 1 +0x3b2 calls
+  PBGetFCBInfo on `CurApRefNum` and compares the cnid at
+  parameter-block offset +32 against `$2231` (the installer file's
+  cnid in the master diskette's catalog, verified in the raw
+  catalog record); under macrt the installer always reports "This
+  installer must run from the original diskette." even when run
+  from the original image seeded into a boot volume. Preserving
+  on-disk cnids (machfs would need to surface them) would make the
+  check pass unmodified.
