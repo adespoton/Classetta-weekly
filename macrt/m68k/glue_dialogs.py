@@ -766,13 +766,26 @@ def _select(t, w, ev: EventRecord, modal: bool) -> tuple[bool, int]:
                 t.tb.SysBeep()
             return False, 0
         pt = w.global_to_local(ev.where)
-        item = next((i for i in _items(t, w) if i.rect.contains(pt)), None)
+        # DialogSelect reports the first item under the point that can be
+        # hit: a disabled non-control (a backdrop userItem overlapping a
+        # button, as Installer VISE dialogs have) does not shadow what is
+        # under it, and neither does a control that cannot be hit.
+        item = c = None
+        for i in _items(t, w):
+            if not i.rect.contains(pt):
+                continue
+            if i.is_control:
+                c = _ctl(t, i.handle)
+                if c is None or not c.visible or not c.active:
+                    c = None
+                    continue
+            elif not i.enabled:
+                continue
+            item = i
+            break
         if item is None:
             return False, 0
         if item.is_control:
-            c = _ctl(t, item.handle)
-            if c is None or not c.visible or not c.active:
-                return False, 0
             hit = TrackControl(t, c.handle, pt, ACTION_IN_RECORD)
             return bool(hit) and item.enabled, item.number
         if item.type == editText:

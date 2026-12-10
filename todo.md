@@ -187,7 +187,7 @@ Robustness improvements identified by comparing macrt with ROMAW
 
 ## Open
 
-- [ ] **MindVision Installer V5 dialogs don't respond to survey clicks.**
+- [x] **MindVision Installer V5 dialogs don't respond to survey clicks.**
   Sample: Rollover Generator 2.0 (`rollover-generator-20.bin`, its
   `Install Rollover Generator` app) and OneClick v1.4 (`OneClick_v1.4.sit`,
   its `OneClick v1.4 Installer` app). The installer draws its "Click the
@@ -201,6 +201,15 @@ Robustness improvements identified by comparing macrt with ROMAW
   via `t.call(filter_proc, ...)` and may need its event/args checked.
   Diary 4.1's Register dialog (a different, non-MindVision dialog) does
   respond to clicks and typing, so survey input itself works.
+  Fixed: the fault was in `_select`, not the filter proc. VISE dialogs
+  put a disabled backdrop userItem (item 3, type 0, disabled) overlapping
+  the enabled Continue/Install button, and `_select` took the first
+  containing item, so the button was shadowed. `_select` now skips
+  disabled non-controls and unhittable controls when finding the item
+  under the point (disabled controls still go through TrackControl as
+  before). Validated end-to-end under macrt: OneClick click-through
+  (splash→EULA→Read Me→destination→alert→Installing→"Installation was
+  successful") and Rollover Install click installs. Dialog tests pass.
 
 - [x] **PEF container header parse was wrong.** `macrt/pef.py` invented an
   ELF-like header after the `Joy!peff` magic and read sectionCount /
