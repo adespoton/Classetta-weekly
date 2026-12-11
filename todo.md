@@ -144,6 +144,18 @@ themselves are third-party and are not committed here.
   plus `CopyBits`, `Microseconds` and `Random` delegations the game
   uses every frame. It now runs to its window.
 
+- [x] **PPC `FSpCreate`/`FSpOpenDF`/`FSpGetFInfo`/`FSpSetFInfo`
+  unimplemented.** GIFmation™ 2.1 (FAT) died at startup with "Could
+  not initialize registration. This is a fatal error.": it
+  FSSpec-creates its registration file in the Preferences folder,
+  but the four imports returned 0 without creating or opening
+  anything, so the following `FSWrite`s hit refNum 0 and failed.
+  The handlers parse the PPC FSSpec layout (long vRefNum, long
+  parID, Str63 name — not the 68k glue's packed layout) and call
+  the Files layer directly; `FSpOpenRF` is included for symmetry.
+  GIFmation now writes its registration file and runs in Demo Mode
+  (3-frame animation limit), the correct unregistered behaviour.
+
 - [ ] **PPC `FindSymbol` cannot synthesize data symbols.** RealPlayer
   G2 looks up `__gSLMGlobal`, a global struct in its SLMGlobal
   fragment, and dispatches methods through fields at +0x10/+0x74. A

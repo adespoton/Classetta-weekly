@@ -1353,6 +1353,75 @@ def _fs_make_fsspec(t, cpu):
     return err
 
 
+def _ppc_spec(t, spec):
+    # A PPC FSSpec: long vRefNum, long parID, Str63 name. The 68k glue's
+    # _spec parses the packed short/long layout, so PPC handlers unpack
+    # the spec themselves and call the Files layer directly.
+    return (_s32(t.mem.r32(spec)), _s32(t.mem.r32(spec + 4)),
+            t.str255(spec + 8))
+
+
+def _fsp_create(t, cpu):
+    # FSpCreate(spec*, creator, fileType, scriptCode) -> OSErr
+    from ..toolbox.files import FileError
+    try:
+        node = t.process.files.create(*_ppc_spec(t, _arg(cpu, 1)))
+        node.type, node.creator = t.ostype(_arg(cpu, 3)), t.ostype(_arg(cpu, 2))
+        t.process.files.metadata_changed(node)
+    except FileError as e:
+        return e.code
+    return 0
+
+
+def _fsp_open(t, cpu, rsrc):
+    # FSpOpenDF/RF(spec*, permission, refNum*) -> OSErr
+    from ..toolbox.files import FileError
+    out = _arg(cpu, 3)
+    if out:
+        t.mem.w16(out, 0)
+    try:
+        fcb = t.process.files.open(*_ppc_spec(t, _arg(cpu, 1)), rsrc,
+                                   _s16(_arg(cpu, 2)))
+    except FileError as e:
+        return e.code
+    if out:
+        t.mem.w16(out, fcb.refnum)
+    return 0
+
+
+def _fsp_open_df(t, cpu):
+    return _fsp_open(t, cpu, False)
+
+
+def _fsp_open_rf(t, cpu):
+    return _fsp_open(t, cpu, True)
+
+
+def _fsp_get_finfo(t, cpu):
+    # FSpGetFInfo(spec*, FInfo*) -> OSErr
+    from ..toolbox.files import FileError
+    try:
+        node = t.process.files.lookup_file(*_ppc_spec(t, _arg(cpu, 1)))
+    except FileError as e:
+        return e.code
+    t.mem.write(_arg(cpu, 2), bytes(node.finfo))
+    return 0
+
+
+def _fsp_set_finfo(t, cpu):
+    # FSpSetFInfo(spec*, FInfo*) -> OSErr
+    from ..toolbox.files import FileError
+    try:
+        node = t.process.files.lookup_file(*_ppc_spec(t, _arg(cpu, 1)))
+        if node.volume.lock_error:
+            raise FileError(node.volume.lock_error)
+        node.finfo[:] = t.mem.read(_arg(cpu, 2), 16)
+        t.process.files.metadata_changed(node)
+    except FileError as e:
+        return e.code
+    return 0
+
+
 def _resolve_alias_file(t, cpu):
     # ResolveAliasFile(FSSpec*, resolveChain, *wasAliased, *aliasChanged):
     # macrt has no aliases; a spec naming a plain file resolves to itself.
@@ -2087,6 +2156,9 @@ HANDLERS = {
     "PBOpenWDSync": _pb_open_wd,
     "FSOpen": _fs_open, "FSRead": _fs_read, "FSClose": _fs_close,
     "FSMakeFSSpec": _fs_make_fsspec, "ResolveAliasFile": _resolve_alias_file,
+    "FSpCreate": _fsp_create, "FSpOpenDF": _fsp_open_df,
+    "FSpOpenRF": _fsp_open_rf, "FSpGetFInfo": _fsp_get_finfo,
+    "FSpSetFInfo": _fsp_set_finfo,
     "GetEOF": _get_eof, "SetFPos": _set_fpos, "FSWrite": _fs_write,
     "PBGetCatInfoSync": _pb_get_cat_info, "PBGetCatInfoAsync": _pb_get_cat_info,
     "PBSetCatInfoSync": _pb_set_cat_info, "PBSetCatInfoAsync": _pb_set_cat_info,
