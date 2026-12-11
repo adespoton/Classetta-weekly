@@ -411,7 +411,15 @@ Robustness improvements identified by comparing macrt with ROMAW
     prefix/version/seed and invoking CalcHit (Return or mouse) yields
     a serial (e.g. `ANW801R77000000-100-117` for seed 12345).
     `TEUpdate`'s PPC handler had its arguments swapped (rect treated
-    as handle), so TE fields never drew text; fixed. Survey
+    as handle), so TE fields never drew text; fixed. DiskTracker
+    2.x.x (siddhartha) also executes end to end this way (Init fills
+    Name/Code, Calculate on an edited name regenerates the code,
+    Random generates a pair), but only under survey `--model ppc`:
+    under a 68K model the fat host runs its 68K code, whose plugin
+    calls never reach the PPC `CallUniversalProc` import, so CPPC
+    plugins silently do nothing (blank panel, no error) — as on a
+    real 68K-only machine, which cannot load a PPC fragment at all.
+    Survey
     coordinate clicks on this hand-built PPob window land ~22px above
     the drawn field (guest PPob title inset vs macrt frame), so
     probing uses y-22 clicks; guest-side behaviour is unaffected.
