@@ -69,6 +69,37 @@ themselves are third-party and are not committed here.
   quits cleanly through StdCLib exit. The PPC exception/fault paths
   also dump all registers under MACRT_PPC_TRACE.
 
+- [x] **PEF relocation section first-offsets are byte offsets, not
+  block counts.** `reloc_ops` treated the header's first-offset field
+  as a count of 16-bit blocks; it is a byte offset from the start of
+  the relocation area (the count field is the block count). SK8 1.2
+  PPC has three relocation sections: with the block reading, the
+  second section's program was taken from inside its loader strings
+  (`unknown PEF relocation index opcode 0x706d`) and the PEF never
+  loaded. It now loads (see the remaining SK8 entry problem below).
+
+- [x] **CFM locates the fragment by the offset its `cfrg` resource
+  names; a stray `Joy!peff` earlier in the data fork is not it.** RoF
+  Shapes Patcher carries a stray PEF header 331 bytes before the real
+  fragment (data-fork offset 332800 per its `cfrg`); scanning for the
+  magic found the stray and failed parsing its loader strings. The
+  PPC load now consults the `cfrg` `pwpc` entry's data-fork offset
+  first (`cfrg_data_fork_offset` in `macrt/pef.py`) and only scans
+  when the `cfrg` names no usable fragment. RoF Shapes Patcher now
+  loads and quits cleanly.
+
+- [ ] **SK8 1.2 PPC entry descriptors point 2 bytes past their
+  stubs.** Both the main and init descriptors in SK8 1.2 PPC's data
+  section name code addresses ≡2 (mod 4) whose 4-aligned starts
+  disassemble as clean Metrowerks descriptor stubs
+  (`lwz r4,disp(r2); lwz r5,0(r4); mr r3,r2; mtctr r5; lwz r2,4(r4);
+  bctr`); the TOC word is likewise odd. macrt jumps to the named
+  address and dies at entry+4 with `PPC exception 0x60` before any
+  import fires. Either SK8's PEF writer emitted descriptors 2 bytes
+  late (and real CFM tolerated it somehow) or its section data sits
+  2 bytes from where its container offsets say. Sample: SK8 1.2 PPC
+  (MacAddict_016).
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW

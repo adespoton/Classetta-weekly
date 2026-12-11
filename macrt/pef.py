@@ -55,6 +55,24 @@ def pef_container_offset(data: bytes) -> int:
     return data.find(PEF_MAGIC)
 
 
+def cfrg_data_fork_offset(cfrg: bytes) -> int | None:
+    """The data-fork offset a 'cfrg' resource names for its pwpc
+    fragment, or None.  CFM locates the fragment by this offset, not
+    by scanning: RoF Shapes Patcher carries a stray Joy!peff header
+    331 bytes before the fragment its cfrg names, and the scan finds
+    the stray.  In the pwpc entry the location-kind word right after
+    the arch is 0 for a data-fork fragment, and the fragment's byte
+    offset in the data fork follows 24 bytes after the arch."""
+    at = cfrg.find(b"pwpc")
+    if at < 0 or at + 28 > len(cfrg):
+        return None
+    (kind,) = struct.unpack_from(">I", cfrg, at + 4)
+    if kind != 0:
+        return None
+    (off,) = struct.unpack_from(">I", cfrg, at + 24)
+    return off or None
+
+
 def data_fork_is_pef(data: bytes) -> bool:
     """Return True if ``data`` begins with the PEF magic 'Joy!peff'."""
     return len(data) >= 8 and data[:8] == PEF_MAGIC
@@ -347,11 +365,16 @@ class PefContainer:
         return out
 
     def reloc_ops(self, reloc: PefRelocSection) -> bytes:
-        """The raw relocation-instruction bytes for one reloc section."""
+        """The raw relocation-instruction bytes for one reloc section.
+        The header's first-offset field is a byte offset from the
+        start of the relocation area (its count is in 16-bit blocks):
+        SK8 1.2 PPC has three relocation sections, and treating the
+        offset as blocks put the second section's program inside the
+        loader strings."""
         if self.loader is None:
             return b""
         data = self.loader_section_data()
-        start = self.loader.reloc_instr_offset + reloc.first_instruction * 2
+        start = self.loader.reloc_instr_offset + reloc.first_instruction
         end = start + reloc.instruction_count * 2
         if start > len(data) or end > len(data):
             raise PefError("PEF relocation program past loader section")

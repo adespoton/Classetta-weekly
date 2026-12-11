@@ -11,7 +11,8 @@ import struct
 
 import pytest
 
-from macrt.pef import (PefContainer, PefError, PefLoader, relocate_section,
+from macrt.pef import (PefContainer, PefError, PefLoader, PefRelocSection,
+                       cfrg_data_fork_offset, relocate_section,
                        unpack_pattern)
 
 
@@ -129,3 +130,24 @@ def test_relocate_rejects_unknown_opcode():
 def test_bad_magic_rejected():
     with pytest.raises(PefError):
         PefContainer(b"nope" + b"\x00" * 40)
+
+
+def test_reloc_first_offset_is_in_bytes():
+    # The relocation header's first-offset field is a byte offset from
+    # the relocation area's start (SK8 1.2 PPC, whose second section's
+    # program was read from inside its loader strings when the offset
+    # was taken as a block count).
+    c = PefContainer(_container())
+    ops = c.reloc_ops(PefRelocSection(1, 2, 4))
+    assert ops == struct.pack(">2H", 0x6601, 0x0041)
+
+
+def test_cfrg_data_fork_offset():
+    cfrg = bytearray(80)
+    cfrg[32:36] = b"pwpc"                       # arch
+    struct.pack_into(">I", cfrg, 36, 0)         # location: data fork
+    struct.pack_into(">I", cfrg, 56, 332800)    # fragment offset
+    assert cfrg_data_fork_offset(bytes(cfrg)) == 332800
+    struct.pack_into(">I", cfrg, 36, 1)         # location: resource
+    assert cfrg_data_fork_offset(bytes(cfrg)) is None
+    assert cfrg_data_fork_offset(b"") is None

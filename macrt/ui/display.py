@@ -523,11 +523,30 @@ class Display(QObject):
         # not start at byte 0 of the data fork) and load its sections into
         # guest memory at their preferred addresses.
         if self.config.cpu_type == "ppc" and app is not None:
-            from macrt.pef import PefContainer, PefLoader, pef_container_offset
+            from macrt.pef import (PefContainer, PefLoader,
+                                   cfrg_data_fork_offset, pef_container_offset)
             from macrt.ppc.imports import build_import_space
             try:
                 data = bytes(app.data)
-                off = pef_container_offset(data)
+                off = -1
+                if app.rsrc:
+                    # CFM locates the fragment by the offset its
+                    # 'cfrg' resource names; scanning for the magic
+                    # can find a stray header first (RoF Shapes
+                    # Patcher: one 331 bytes before the fragment).
+                    try:
+                        from macrt.resfork import open_fork
+                        fork = open_fork(app.rsrc)
+                        entry = fork.find(b"cfrg", 0)
+                        if entry is not None:
+                            coff = cfrg_data_fork_offset(fork.raw(entry))
+                            if (coff is not None and coff + 8 <= len(data)
+                                    and data[coff:coff + 8] == b"Joy!peff"):
+                                off = coff
+                    except Exception:
+                        pass
+                if off < 0:
+                    off = pef_container_offset(data)
                 if off < 0 and app.rsrc:
                     # Some apps keep their PEF in a resource fork
                     # resource (type 'SHEL', id 0 in System Sculptor
