@@ -1077,8 +1077,8 @@ class Run:
                      params: dict[int, tuple[int, int, bytes]]) -> None:
         """Send an Apple event to each running process that takes
         high-level events, by AECreateDesc + AECreateAppleEvent + AESend."""
-        from ..m68k import glue_aevents as ae
-        from ..m68k.trapdefs import TRAP_NAMES  # keep trap names loaded
+        from .m68k import glue_aevents as ae
+        from .m68k.trapdefs import TRAP_NAMES  # keep trap names loaded
 
         cls = cls_code.to_bytes(4, "big")
         eid = eid_code.to_bytes(4, "big")
@@ -1129,7 +1129,7 @@ class Run:
     def _list_dialog_items(self) -> None:
         """Print every visible dialog's items (index, type, rect, text)
         so the user can pick one for the @ step."""
-        from ..toolbox.dialogs import items as dialog_items, statText, editText, ctrlItem
+        from .toolbox.dialogs import Dialog, items as dialog_items, statText, editText, ctrlItem
 
         any_dialog = False
         for proc in list(self.d.processes):
@@ -1138,7 +1138,7 @@ class Run:
                     continue
                 any_dialog = True
                 print(f"Dialog '{rec.title}' items:")
-                for item in dialog_items(proc.system.mem, rec.items):
+                for item in dialog_items(proc.system.mem, Dialog(proc.system.mem, rec.addr).items):
                     kind_name = {statText: "statText", editText: "editText",
                                  ctrlItem: "ctrlItem"}.get(item.type, f"type{item.type}")
                     state = "" if item.enabled else " (disabled)"
@@ -1154,13 +1154,13 @@ class Run:
     # -- Click dialog item ---------------------------------------------------
     def _click_dialog_item(self, item_ref: int | str) -> None:
         """Click a dialog item by index (@ 3) or by text (@ "OK")."""
-        from ..toolbox.dialogs import items as dialog_items
+        from .toolbox.dialogs import Dialog, items as dialog_items
 
         for proc in list(self.d.processes):
             for rec in proc.windows:
                 if rec.window_kind != dialogKind:
                     continue
-                for item in dialog_items(proc.system.mem, rec.items):
+                for item in dialog_items(proc.system.mem, Dialog(proc.system.mem, rec.addr).items):
                     match = False
                     if isinstance(item_ref, int):
                         match = item.number == item_ref
