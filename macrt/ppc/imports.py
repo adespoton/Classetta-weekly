@@ -2154,15 +2154,12 @@ def _te_paste(t, cpu):
 
 
 def _te_update(t, cpu):
-    # TEUpdate(te, rgn): redraw within the region's bounding box.
+    # TEUpdate(rect*, te): redraw the text within the rect. (The
+    # arguments were swapped here: r3 is the Rect*, r4 the TEHandle --
+    # treating the handle as a region made every PPC TEUpdate a no-op,
+    # so BSNG's fields never drew their text.)
     from ..m68k.glue_textedit import TEUpdate
-    rgn = _arg(cpu, 2)
-    if not rgn:
-        return 0
-    contents = t.mem.r32(rgn)
-    if not contents:
-        return 0
-    TEUpdate(t, contents + 2, _arg(cpu, 1))   # region: size word, then bbox
+    TEUpdate(t, _arg(cpu, 1), _arg(cpu, 2))
     return 0
 
 

@@ -407,9 +407,14 @@ Robustness improvements identified by comparing macrt with ROMAW
     relocates the plugin PEF with its own import space (stubs carry the
     plugin TOC), cached per buffer. Init/ItemHit/Cleanup/CalcHit all
     execute; GifDANCER CalcHit on an empty Personal Code correctly
-    returns -100001 with its alert. Remaining gap is host-side: typed
-    TE fields and the coordinate Calculate click (hit-test/local
-    conversion), pre-existing and unrelated to plugin loading.
+    returns -100001 with its alert. End-to-end verified: typing
+    prefix/version/seed and invoking CalcHit (Return or mouse) yields
+    a serial (e.g. `ANW801R77000000-100-117` for seed 12345).
+    `TEUpdate`'s PPC handler had its arguments swapped (rect treated
+    as handle), so TE fields never drew text; fixed. Survey
+    coordinate clicks on this hand-built PPob window land ~22px above
+    the drawn field (guest PPob title inset vs macrt frame), so
+    probing uses y-22 clicks; guest-side behaviour is unaffected.
   Stack: `StackSpace` = bytes below SP down to ApplLimit; stack is the
   partition stack area (ApplLimit..CurStackBase), not room in the PEF
   block (`+16` only). `TickCount` for PPC-only runs uses the host tick

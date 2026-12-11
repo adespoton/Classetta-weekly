@@ -5,8 +5,9 @@ from types import SimpleNamespace
 
 from macrt.pef import PefImportedSymbol
 from macrt.ppc.imports import (DATA_SYMBOL_SIZE, ImportInfo, _find_symbol,
-                               _load_cppc_fragment, build_import_space,
-                               dispatch_import, import_space_size)
+                               _load_cppc_fragment, _te_update,
+                               build_import_space, dispatch_import,
+                               import_space_size)
 
 
 class _Mem:
@@ -204,3 +205,17 @@ def test_load_cppc_fragment_loads_and_relocates_the_plugin_pef():
 def test_load_cppc_fragment_ignores_a_plain_descriptor_address():
     t, mem, proc, heap, upp = _cppc_runner()
     assert _load_cppc_fragment(t, 0x9000) is None   # zeroed RAM, no magic
+
+
+def test_te_update_passes_rect_then_handle(monkeypatch):
+    """TEUpdate(Rect*, TEHandle): r3 is the rect, r4 the handle. The
+    handler used to treat them swapped (handle as a region), making
+    every PPC TEUpdate a no-op -- BSNG's edit fields never drew text."""
+    import macrt.m68k.glue_textedit as glue
+    seen = []
+    monkeypatch.setattr(glue, "TEUpdate",
+                        lambda t, r, h: seen.append((r, h)))
+    t = SimpleNamespace(mem=_Mem(), process=SimpleNamespace())
+    cpu = _Cpu({3: 0x388AB4, 4: 0x1AAAD0})
+    assert _te_update(t, cpu) == 0
+    assert seen == [(0x388AB4, 0x1AAAD0)]
