@@ -29,6 +29,18 @@ themselves are third-party and are not committed here.
 
 - [x] **ScriptUtil verb −6 (`IntlTokenize`, selector `$8204fffa`) unimplemented.** macrt's `dispatch` fell through to its generic ScriptUtil unimplemented path, which returned an error code. Diary 4.1 calls this while building its registration validation object, gets the error, and silently aborts validation. Implemented real `IntlTokenize` in `macrt/m68k/glue_script.py` (TokenBlock → TokenRecs via the itl4 token table, synthetic US Roman fallback table, delimiter pairs and digraphs, tokenOverflow/stringOverflow result codes) plus dispatch entry `IntlTokenize`. Sample: Diary 4.1 (`Diary_4.1.sit`, Garden mirror) — registration validation proceeds past the token loop and the expected password is now emitted; gates (name > 3 chars, regnum ≥ 10 chars with `-` third char) intact.
 
+- [x] **PPC apps whose PEF is bigger than their SIZE partition failed to
+  load.** `display.py` allocated the PEF as one block in the app heap;
+  when the block didn't fit (`no room in the heap for the PEF`) the
+  process still started with no entry point and died at PC 4 with
+  `PPC exception 0x60`. BBEdit 4.0 Demo asks for a 1000K partition but
+  its PEF needs 1245K; HyperCard Player is similar (1050K vs 1074K).
+  The PEF load now falls back to temporary memory's zone
+  (`System.temp_heap()`, which grows toward the top of RAM) and the
+  block is disposed when the process exits. Samples: BBEdit 4.0 Demo
+  and HyperCard Player (MacAddict_004) — both load their PEF and run
+  (HyperCard quits cleanly with no stack open).
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW

@@ -546,6 +546,17 @@ class Display(QObject):
                     span += 32 + len(symbols) * 64 + 16
                     block = proc.heap.new_ptr(span, clear=True)
                     if not block:
+                        # Some PPC apps' SIZE partition is smaller than
+                        # their PEF (BBEdit 4.0 Demo: 1000K preferred,
+                        # 1245K of PEF; HyperCard Player similar).  On a
+                        # real Mac the CFM loader still loads them, so
+                        # fall back to temporary memory's zone, which
+                        # grows toward the top of RAM.
+                        zone = self.system.temp_heap()
+                        block = zone.new_ptr(span, clear=True)
+                        if block:
+                            proc.ppc_pef_zone_block = (zone, block)
+                    if not block:
                         raise ValueError("no room in the heap for the PEF")
                     base = (block + 15) & ~15
                     layout, sections_end = loader.layout(container, base)
@@ -797,6 +808,11 @@ class Display(QObject):
         with self.system.lock:
             proc.windows.clear()
             proc.close()
+            pef_zone_block = getattr(proc, "ppc_pef_zone_block", None)
+            if pef_zone_block is not None:
+                zone, pef_block = pef_zone_block
+                zone.dispose_ptr(pef_block)
+                proc.ppc_pef_zone_block = None
         recorder = getattr(proc.runner, "recorder", None) if proc.runner is not None else None
         if recorder is not None:
             recorder.save()             # the trap trace this process made
