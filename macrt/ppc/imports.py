@@ -1090,15 +1090,13 @@ def _kill_io(t, cpu):
 
 
 def _find_folder(t, cpu):
-    # FindFolder(vRefNum, dirID, kind, create, vRefNumPtr, dirIDPtr) -> OSErr
-    # Stub: return the vRefNum and dirID as-is.
-    vref_p = _arg(cpu, 4)
-    dirid_p = _arg(cpu, 5)
-    if vref_p:
-        t.mem.w16(vref_p, _s16(_arg(cpu, 1)))
-    if dirid_p:
-        t.mem.w32(dirid_p, _arg(cpu, 2))
-    return 0
+    # FindFolder(vRefNum, folderType, createFolder, vRefOut, dirIDOut)
+    # -> OSErr. The old stub wrote the folder-type OSType through the
+    # dirID out-pointer; Settlers II Demo then built an FSSpec against
+    # dirID 'pref' and faulted. Delegate to the 68k glue.
+    from ..m68k.glue_files import FindFolder
+    return FindFolder(t, _s16(_arg(cpu, 1)), _arg(cpu, 2) & 0xFFFFFFFF,
+                      _arg(cpu, 3) & 0xFF, _arg(cpu, 4), _arg(cpu, 5)) & 0xFFFF
 
 
 def _h_lock_hi(t, cpu):

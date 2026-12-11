@@ -130,6 +130,13 @@ themselves are third-party and are not committed here.
   (within the region's bbox), and the delegations `TextFont`,
   `TextFace`, `TextSize`, `GetFontInfo`, `EmptyRgn`, `InvalRect`.
 
+- [x] **PPC `FindFolder` stub wrote the folder-type OSType as the
+  dirID.** The stub treated arguments 4/5 as out-pointers but stored
+  argument 2 (e.g. `'pref'`) through the dirID pointer. Settlers II
+  Demo then built an FSSpec against dirID `'pref'` and faulted. The
+  handler now delegates to the 68k `FindFolder` glue; Settlers II
+  Demo reaches its missing-data-files dialog.
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW
