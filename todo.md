@@ -100,6 +100,36 @@ themselves are third-party and are not committed here.
   2 bytes from where its container offsets say. Sample: SK8 1.2 PPC
   (MacAddict_016).
 
+- [x] **PPC `Alert`/`NoteAlert`/`GetOSEvent`/`PtrAndHand` were
+  unimplemented (returned 0).** WormFood 1.3, Space Debris v1.4 (FAT)
+  and NetPresenz all died on the missing `Alert` (dialog never shown,
+  code carried on with garbage); Anarchie died at PC 4 after
+  `PtrAndHand` left its template handle empty, so a pointer read from
+  it was 0. All four now run (NetPresenz quits cleanly). The handlers
+  delegate to the 68k glue (`Alert`, `NoteAlert`, `GetOSEvent`,
+  `PtrAndHand`) like `StopAlert`/`ParamText` already did.
+
+- [x] **PPC driver-install imports and an empty unit table.**
+  `PtrToHand`, `GetDCtlEntry` and `DrvrInstall` were unimplemented,
+  and the PPC-only Runner never built the 68k Machine whose init
+  creates the Device Manager unit table, leaving `UTableBase` 0.
+  MPEGSplit Fat PtrToHand-copies a 42-byte ".console" driver header,
+  installs it at refNum −28 and fills in the entry; it faulted
+  storing through the nil dereference. InterfaceLib's `DrvrInstall`
+  takes `(headerHandle, refNum)` and its `GetDCtlEntry` returns the
+  DCE handle (callers dereference), unlike Carbon's. The PPC Runner
+  now creates the unit table when absent (same pattern as the
+  `SysEvtMask` fix), and all three imports are implemented.
+  MPEGSplit Fat runs to its console window.
+
+- [x] **PPC TextEdit scrap and QD-state imports unimplemented.**
+  `LMGetTEScrpHandle` returned 0 (a PPC boot never creates the scrap
+  handle), faulting MPEGSplit Fat a second time past the driver
+  install. Implemented `LMGetTEScrpHandle` (creates an empty scrap
+  handle when absent), `LMSetTEScrpLength`, `TEPaste`, `TEUpdate`
+  (within the region's bbox), and the delegations `TextFont`,
+  `TextFace`, `TextSize`, `GetFontInfo`, `EmptyRgn`, `InvalRect`.
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW

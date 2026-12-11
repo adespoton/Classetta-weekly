@@ -382,6 +382,71 @@ def _new_ptr(t, cpu):
     return _heap(t).new_ptr(_arg(cpu, 1) & 0xFFFFFFFF)
 
 
+def _ptr_and_hand(t, cpu):
+    # PtrAndHand(ptr, handle, size) -> OSErr: appends size bytes at ptr
+    # to the end of the handle. Anarchie copies event-template bytes
+    # this way and then calls through a pointer read from the handle;
+    # with the copy missing it branched to address 4.
+    from ..m68k.glue_os import PtrAndHand
+    return PtrAndHand(t, _arg(cpu, 1), _arg(cpu, 2), _s32(_arg(cpu, 3))) & 0xFFFF
+
+
+def _ptr_to_hand(t, cpu):
+    # PtrToHand(ptr, handlePtr, size) -> OSErr: copies size bytes at
+    # ptr into a new handle, stored through handlePtr.
+    from ..m68k.glue_os import PtrToHand
+    err, h = PtrToHand(t, _arg(cpu, 1), _s32(_arg(cpu, 3)))
+    out = _arg(cpu, 2)
+    if out:
+        t.mem.w32(out, h)
+    return err & 0xFFFF
+
+
+def _get_dctl_entry(t, cpu):
+    # GetDCtlEntry(refNum) -> DCtlHandle: InterfaceLib returns the unit
+    # table's DCE handle (callers dereference it), nil when no driver
+    # is installed there. MPEGSplit dereferences the result right after
+    # installing its driver; returning 0 unconditionally faulted it.
+    from ..toolbox import lowmem
+    unit = ~_s16(_arg(cpu, 1))
+    if unit < 0:
+        return 0
+    table = t.mem.r32(lowmem.UTableBase)
+    if not table or unit >= t.mem.r16(lowmem.UnitNtryCnt):
+        return 0
+    return t.mem.r32(table + 4 * unit)
+
+
+def _drvr_install(t, cpu):
+    # DrvrInstall(driverHeaderHandle, refNum) -> OSErr: InterfaceLib
+    # installs a fresh device control entry (system heap, unit table
+    # at the given refNum, dRAMBased set) for the caller's driver
+    # header; the caller fills the entry in afterwards through
+    # GetDCtlEntry. MPEGSplit installs a ".console"-style driver this
+    # way (refNum -28) from a 42-byte header PtrToHand copied for it.
+    from ..toolbox import lowmem
+    from ..m68k.glue_devices import DCE_SIZE, dCtlFlags, dCtlRefNum, dRAMBased
+    refnum = _s16(_arg(cpu, 2))
+    unit = ~refnum
+    table = t.mem.r32(lowmem.UTableBase)
+    if refnum >= 0 or not table or not (0 <= unit < t.mem.r16(lowmem.UnitNtryCnt)):
+        return (-21) & 0xFFFF       # badUnitErr
+    system = getattr(t, 'system', None)
+    heap = system.sys_heap if system is not None else _heap(t)
+    dh = heap.new_handle(DCE_SIZE, clear=True)
+    if not dh:
+        return (-108) & 0xFFFF      # memFullErr
+    dce = t.mem.r32(dh)
+    t.mem.w16(dce + dCtlFlags, t.mem.r16(dce + dCtlFlags) | dRAMBased)
+    t.mem.w16(dce + dCtlRefNum, refnum & 0xFFFF)
+    t.mem.w32(table + 4 * unit, dh)
+    try:
+        t.machine.drivers[unit] = t.process
+    except AttributeError:
+        pass
+    return 0
+
+
 def _dispose_handle(t, cpu):
     h = _arg(cpu, 1)
     if h:
@@ -771,6 +836,23 @@ def _caution_alert(t, cpu):
     # CautionAlert(alertID, filterProc) -> OSErr
     from ..m68k.glue_dialogs import CautionAlert
     return CautionAlert(t, _s16(_arg(cpu, 1)), 0) & 0xFFFF
+
+
+def _alert(t, cpu):
+    # Alert(alertID, filterProc) -> short (item hit)
+    from ..m68k.glue_dialogs import Alert
+    return Alert(t, _s16(_arg(cpu, 1)), 0) & 0xFFFF
+
+
+def _note_alert(t, cpu):
+    from ..m68k.glue_dialogs import NoteAlert
+    return NoteAlert(t, _s16(_arg(cpu, 1)), 0) & 0xFFFF
+
+
+def _get_os_event(t, cpu):
+    # GetOSEvent(mask, eventRecord *) -> Boolean
+    from ..m68k.glue_os import GetOSEvent
+    return 1 if GetOSEvent(t, _arg(cpu, 1), _arg(cpu, 2)) else 0
 
 def _num_to_string(t, cpu):
     text = str(_s32(_arg(cpu, 1)))
@@ -1450,6 +1532,79 @@ def _te_new(t, cpu):
     return TENew(t, _arg(cpu, 1), _arg(cpu, 2))
 
 
+def _lm_get_te_scrp_handle(t, cpu):
+    # LMGetTEScrpHandle() -> Handle: TextEdit's scrap handle. A PPC-only
+    # boot never creates it (TEInit's 68k state does), so programs that
+    # resize it first (MPEGSplit) dereferenced nil. Make an empty one.
+    from ..toolbox import lowmem
+    h = t.mem.r32(lowmem.TEScrpHandle)
+    if not h:
+        h = _heap(t).new_handle(0)
+        if h:
+            t.mem.w32(lowmem.TEScrpHandle, h)
+    return h
+
+
+def _lm_set_te_scrp_length(t, cpu):
+    from ..toolbox.textedit import set_scrap_length
+    set_scrap_length(t.process.world, _arg(cpu, 1))
+    return 0
+
+
+def _te_paste(t, cpu):
+    from ..m68k.glue_textedit import TEPaste
+    TEPaste(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_update(t, cpu):
+    # TEUpdate(te, rgn): redraw within the region's bounding box.
+    from ..m68k.glue_textedit import TEUpdate
+    rgn = _arg(cpu, 2)
+    if not rgn:
+        return 0
+    contents = t.mem.r32(rgn)
+    if not contents:
+        return 0
+    TEUpdate(t, contents + 2, _arg(cpu, 1))   # region: size word, then bbox
+    return 0
+
+
+def _text_font(t, cpu):
+    from ..m68k.glue_quickdraw import TextFont
+    TextFont(t, _s16(_arg(cpu, 1)))
+    return 0
+
+
+def _text_face(t, cpu):
+    from ..m68k.glue_quickdraw import TextFace
+    TextFace(t, _arg(cpu, 1) & 0xFF)
+    return 0
+
+
+def _text_size(t, cpu):
+    from ..m68k.glue_quickdraw import TextSize
+    TextSize(t, _s16(_arg(cpu, 1)))
+    return 0
+
+
+def _get_font_info(t, cpu):
+    from ..m68k.glue_quickdraw import GetFontInfo
+    GetFontInfo(t, _arg(cpu, 1))
+    return 0
+
+
+def _empty_rgn(t, cpu):
+    from ..m68k.glue_quickdraw import EmptyRgn
+    return 1 if EmptyRgn(t, _arg(cpu, 1)) else 0
+
+
+def _inval_rect(t, cpu):
+    from ..m68k.glue_windows import InvalRect
+    InvalRect(t, _arg(cpu, 1))
+    return 0
+
+
 def _new_palette(t, cpu):
     size = _arg(cpu, 1) & 0xFFFF
     return _heap(t).new_handle(max(64, size * 8 + 16), clear=True)
@@ -1843,6 +1998,8 @@ HANDLERS = {
     "GetHandleSize": _get_handle_size, "GetPtrSize": _get_ptr_size,
     "SetHandleSize": _set_handle_size, "SetPtrSize": _set_ptr_size,
     "HandTo": _hand_to, "HandToHand": _hand_to_hand, "MemError": _mem_error,
+    "PtrAndHand": _ptr_and_hand, "PtrToHand": _ptr_to_hand,
+    "GetDCtlEntry": _get_dctl_entry, "DrvrInstall": _drvr_install,
     "NewEmptyHandle": lambda t, c: _heap(t).new_empty_handle(),
     "HLock": _no_op, "HUnlock": _no_op, "HPurge": _no_op, "HNoPurge": _no_op,
     "MoveHHi": _no_op, "EmptyHandle": _no_op,
@@ -1895,6 +2052,12 @@ HANDLERS = {
     "HMGetBalloons": _no_op, "AEInstallCoercionHandler": _no_op,
     "NewCWindow": _new_c_window,
     "AppendResMenu": _append_res_menu, "TENew": _te_new,
+    "LMGetTEScrpHandle": _lm_get_te_scrp_handle,
+    "LMSetTEScrpLength": _lm_set_te_scrp_length,
+    "TEPaste": _te_paste, "TEUpdate": _te_update,
+    "TextFont": _text_font, "TextFace": _text_face, "TextSize": _text_size,
+    "GetFontInfo": _get_font_info, "EmptyRgn": _empty_rgn,
+    "InvalRect": _inval_rect,
     "NewPalette": _new_palette, "SetPalette": _no_op, "GetScrap": _get_scrap,
     "LMGetCurApName": _lm_get_cur_ap_name, "RecoverHandle": _recover_handle,
     "GetGWorldPixMap": _get_gworld_pixmap,
@@ -1979,6 +2142,7 @@ HANDLERS = {
     "SetEntries": _set_entries, "MakeITable": _make_itable,
     "GetSharedLibrary": _get_shared_library, "FindSymbol": _find_symbol,
     "StopAlert": _stop_alert, "CautionAlert": _caution_alert,
+    "Alert": _alert, "NoteAlert": _note_alert, "GetOSEvent": _get_os_event,
     "NewRoutineDescriptor": _new_routine_descriptor,
     "DisposeRoutineDescriptor": _no_op,
     "AEInstallEventHandler": _no_op,

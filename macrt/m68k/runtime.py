@@ -811,6 +811,16 @@ class Runner:
             if not self.mem.r16(lowmem.SysEvtMask):
                 self.mem.w16(lowmem.SysEvtMask, 0xFFEF)
                 self.mem.w8(lowmem.SEvtEnb, 0xFF)
+            # Likewise the Device Manager's unit table: glue_devices.init
+            # makes it for the 68k Machine, which a PPC-only run never
+            # builds, leaving UTableBase 0. PPC programs that install
+            # their own drivers (MPEGSplit's ".console") read it back
+            # through GetDCtlEntry and fault on the empty table.
+            if not self.mem.r32(lowmem.UTableBase):
+                from .glue_devices import UNITS
+                table = self.system.sys_heap.new_ptr(4 * UNITS, clear=True)
+                self.mem.w32(lowmem.UTableBase, table)
+                self.mem.w16(lowmem.UnitNtryCnt, UNITS)
         else:
             self.machine = machine_for(process.system)
             self.cpu = self.machine.cpu
