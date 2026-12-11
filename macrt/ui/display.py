@@ -528,6 +528,16 @@ class Display(QObject):
             try:
                 data = bytes(app.data)
                 off = pef_container_offset(data)
+                if off < 0 and app.rsrc:
+                    # Some apps keep their PEF in a resource fork
+                    # resource (type 'SHEL', id 0 in System Sculptor
+                    # Demo and its Metrowerks kin) instead of the data
+                    # fork.  The container's own offsets are relative
+                    # to its start either way.
+                    rsrc = bytes(app.rsrc)
+                    roff = pef_container_offset(rsrc)
+                    if roff >= 0:
+                        data, off = rsrc, roff
                 if off < 0:
                     print("macrt: no PEF container in data fork")
                 else:

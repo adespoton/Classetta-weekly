@@ -41,6 +41,16 @@ themselves are third-party and are not committed here.
   and HyperCard Player (MacAddict_004) — both load their PEF and run
   (HyperCard quits cleanly with no stack open).
 
+- [x] **Some PPC apps keep their PEF in the resource fork.** The PEF
+  load searched only the data fork for `Joy!peff`; apps whose PEF
+  lives in a `'SHEL'` resource (Metrowerks-style shell, id 0) reported
+  "no PEF container in data fork" and died at PC 4 with
+  `PPC exception 0x60`. The load now falls back to searching the
+  resource fork (container offsets are relative to the container
+  start either way). Samples: System Sculptor Demo (MacAddict_007,
+  `SHEL` 0, 120982 bytes) — loads and quits cleanly; same pattern in
+  Bumbler DEMO, Fast Eddie 3.0a, Mac Appraiser 1.0.
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW
