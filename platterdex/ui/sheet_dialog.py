@@ -24,14 +24,17 @@ from ..model.catalog import Node
 
 
 class _Number(QSpinBox):
-    def __init__(self, value: float, maximum: int = 1000, parent=None):
+    def __init__(self, value: float, maximum: int = 1000, parent=None,
+                 minimum: int = 0):
         super().__init__(parent)
-        self.setRange(0, maximum)
+        self.setRange(minimum, maximum)
         self.setValue(int(value))
 
 
 class SheetDialog(QDialog):
-    def __init__(self, disks: List[Node], store: TemplateStore, parent=None):
+    def __init__(self, disks: List[Node], store: TemplateStore, parent=None,
+                 *, start_cell: int = 0, x_offset_mm: float = 0.0,
+                 y_offset_mm: float = 0.0):
         super().__init__(parent)
         self.setWindowTitle("Label Sheet")
         self.disks = disks
@@ -43,13 +46,15 @@ class SheetDialog(QDialog):
         layout = QFormLayout()
         layout.addRow("Template", self.template)
         fields = (
-            ("columns", 3, 20), ("rows", 7, 50), ("start_cell", 0, 1000),
-            ("margin_x_mm", 10, 200), ("margin_y_mm", 10, 300),
-            ("gap_x_mm", 0, 100), ("gap_y_mm", 0, 100),
-            ("x_offset_mm", 0, 100), ("y_offset_mm", 0, 100),
+            ("columns", 3, 20, 0), ("rows", 7, 50, 0),
+            ("start_cell", start_cell, 1000, 0),
+            ("margin_x_mm", 10, 200, 0), ("margin_y_mm", 10, 300, 0),
+            ("gap_x_mm", 0, 100, 0), ("gap_y_mm", 0, 100, 0),
+            ("x_offset_mm", x_offset_mm, 100, -100),
+            ("y_offset_mm", y_offset_mm, 100, -100),
         )
-        for name, value, maximum in fields:
-            spin = _Number(value, maximum, self)
+        for name, value, maximum, minimum in fields:
+            spin = _Number(value, maximum, self, minimum)
             self._spins[name] = spin
             layout.addRow(name, spin)
 

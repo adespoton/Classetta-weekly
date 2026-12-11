@@ -695,7 +695,6 @@ def test_a_survey_that_resumes_runs_only_what_hadnt_finished(tmp_path, monkeypat
     assert report["runs"] == 4 and report["outcomes"] == {"quit": 4}
 
 
-@pytest.mark.skip(reason="pre-existing failure from upstream's merge; skipped, left for upstream to fix")
 def test_a_survey_runs_each_title_and_reports_what_it_did(tmp_path):
     (tmp_path / "list.json").write_text(json.dumps({"defaults": {"wait": 1}, "runs": [
         {"name": "quits", "file": HELLO, "steps": "s a;C q;w 2"},
@@ -857,3 +856,30 @@ def test_typing_goes_into_macrts_own_dialog_while_one_is_up(qapp, tmp_path):
         dialog.close()
         screen.close()
     assert screen.typed == "ab"
+
+
+def test_clicking_a_dialog_item_clicks_its_global_place(qapp, tmp_path, monkeypatch):
+    """The @ step's item rect is dialog-local.  BSNG's Random/Calculate
+    buttons never fired: the local center was clicked as if global, so
+    the click landed the dialog's origin away from the button (only
+    Return, the default button, worked)."""
+    from macrt.toolbox import dialogs
+    from macrt.toolbox.types import Point, Rect
+
+    item = SimpleNamespace(number=3, enabled=True, hidden=False,
+                           rect=Rect(10, 20, 30, 60), data=b"Random")
+    rec = SimpleNamespace(window_kind=survey.dialogKind, addr=0x1000,
+                          local_to_global=lambda pt: Point(pt.v + 100, pt.h + 200))
+    proc = SimpleNamespace(windows=[rec], system=SimpleNamespace(mem=object()))
+    run = fake_run(tmp_path, "", screen=None)
+    run.d.processes = [proc]
+    pressed, released = [], []
+    run.press = lambda h, v: pressed.append((h, v))
+    run.release = lambda h, v: released.append((h, v))
+    run.wait = lambda secs, settle=False: None
+    monkeypatch.setattr(dialogs, "Dialog",
+                        lambda mem, addr: SimpleNamespace(items=1))
+    monkeypatch.setattr(dialogs, "items", lambda mem, h: [item])
+    run._click_dialog_item("Random")
+    # Local center (v=20, h=40) + the dialog's origin = Mac global (240, 120).
+    assert pressed == released == [(240, 120)]

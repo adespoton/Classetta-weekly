@@ -8,8 +8,16 @@ from disktracker import Item
 from ..model.catalog import CatalogDocument, Node
 from .identity import identity, item_path_tuples, node_path_tuples
 
-IDENTITY_FIELDS = ("name", "size")
-COMPARE_FIELDS = ("kind", "type", "creator", "created", "modified", "depth")
+# The path is the identity: matching is keyed by it, so a file edited
+# in place (new size, new dates) is the same file, reported "changed"
+# and patched in place — its notes and labels, keyed to its record,
+# survive.  Matching on name+size instead reported every size change
+# as a removal plus an addition, and the addition started with none.
+# Callers may still pass explicit fields to reconcile() for a stricter
+# identity; a mismatch then still splits into removed + added.
+IDENTITY_FIELDS: Tuple[str, ...] = ()
+COMPARE_FIELDS = ("kind", "type", "creator", "size", "created",
+                  "modified", "depth")
 
 
 @dataclass

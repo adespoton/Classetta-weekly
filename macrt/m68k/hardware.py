@@ -137,14 +137,23 @@ class Clock:
     host's doesn't count at all."""
 
     def __init__(self):
+        # Times are seconds since this clock was made, not since the host
+        # booted: counted time is built up a cycle at a time (~1e-7 s), and
+        # at a booted host's ~1e7 s a float's last bit is worth more than
+        # a cycle, so the sum would round away.
+        self._epoch = time.monotonic()
         self._ahead = 0.0               # of the host's time
         self._paced = -IDLE * 2         # the host's time at the last byte read
         self.counted: float | None = None   # the time, while it's counting
 
+    def _host(self) -> float:
+        """The host's time on this clock: seconds since it was made."""
+        return time.monotonic() - self._epoch
+
     def now(self) -> float:
         if self.counted is not None:
             return self.counted
-        host = time.monotonic()
+        host = self._host()
         return (self._paced if host - self._paced <= IDLE else host) + self._ahead
 
     def wait(self, until: float) -> None:
@@ -162,7 +171,7 @@ class Clock:
             return
         until = self.now() + seconds
         time.sleep(max(0.0, seconds))
-        self._paced = time.monotonic()
+        self._paced = self._host()
         self._ahead = until - self._paced
 
     @contextmanager
@@ -174,11 +183,11 @@ class Clock:
         if self.counted is not None:
             yield
             return
-        start = time.monotonic()
+        start = self._host()
         try:
             yield
         finally:
-            gone = time.monotonic() - start
+            gone = self._host() - start
             if start - self._paced <= IDLE:
                 self._paced += gone
             self._ahead -= gone
@@ -188,7 +197,7 @@ class Clock:
         time since then, if it was no more than IDLE ago, doesn't count."""
         if self.counted is not None:
             return
-        host = time.monotonic()
+        host = self._host()
         if host - self._paced <= IDLE:
             self._ahead -= host - self._paced
         self._paced = host
@@ -205,7 +214,7 @@ class Clock:
         try:
             yield
         finally:
-            host = time.monotonic()
+            host = self._host()
             self._paced, self._ahead = host, self.counted - host
             self.counted = None
 

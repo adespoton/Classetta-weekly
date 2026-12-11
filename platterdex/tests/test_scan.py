@@ -53,8 +53,9 @@ def test_reconcile(tmp_path: Path):
         by_kind.setdefault(change.kind, []).append(change.path)
     assert "gone.txt" in by_kind["removed"]
     assert "new.txt" in by_kind["added"]
-    # Size is an identity field, so keep.txt is removed + re-added.
-    assert "keep.txt" in by_kind["removed"] and "keep.txt" in by_kind["added"]
+    # Size is compared, not identity: keep.txt changed size in place,
+    # so it is "changed" (its record, notes and labels survive).
+    assert "keep.txt" in by_kind["changed"]
     # Same name and size but a different date is a change.
     assert "same.txt" in by_kind["changed"]
 

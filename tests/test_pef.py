@@ -142,6 +142,62 @@ def test_reloc_first_offset_is_in_bytes():
     assert ops == struct.pack(">2H", 0x6601, 0x0041)
 
 
+def _sk8_container(code: bytes) -> bytes:
+    """A container whose entry descriptor (no relocations touch it)
+    names code+2 and an odd TOC word -- SK8 1.2 PPC's shape.  The code
+    section lands at $10000 and the data section at $10020."""
+    data = struct.pack(">II", 0x10002, 0x10021) + bytes(8)
+    strings = b"Lib\x00"
+    loader = struct.pack(
+        ">14I",
+        1, 0,                # main: data section, offset 0 (descriptor)
+        0xFFFFFFFF, 0,       # init: none
+        0xFFFFFFFF, 0,       # term: none
+        1, 0,                # 1 library, 0 imported symbols
+        0,                   # 0 relocation sections
+        56 + 24, 56 + 24, 56 + 24 + len(strings), 0, 0)
+    loader += struct.pack(">6I", 0, 0, 0, 0, 0, 0)          # Lib, 0 syms @0
+
+    header = struct.pack(">4s4s4sIIIIIHHI", b"Joy!", b"peff", b"pwpc",
+                         1, 0, 0, 0, 0, 3, 2, 0)
+
+    def sec(kind, total, packed, off, align=4):
+        return struct.pack(">IIIIIIBBBx", 0, 0, total, total, packed, off,
+                           kind, 5, align)
+
+    sections = sec(0, len(code), len(code), 512)
+    sections += sec(1, len(data), len(data), 1024)
+    sections += sec(4, 0, len(loader), 2048)
+    blob = bytearray(2048 + len(loader))
+    blob[:len(header)] = header
+    blob[40:40 + len(sections)] = sections
+    blob[512:512 + len(code)] = code
+    blob[1024:1024 + len(data)] = data
+    blob[2048:] = loader
+    return bytes(blob)
+
+
+# lwz r4,disp(r2); lwz r5,0(r4); mr r3,r2; mtctr r5; lwz r2,4(r4); bctr
+_DESCRIPTOR_STUB = struct.pack(
+    ">6I", 0x80821234, 0x80A40000, 0x7C621000, 0x7CA903A6, 0x80440004,
+    0x4E800420)
+
+
+def test_an_entry_descriptor_two_bytes_past_its_stub_snaps_back():
+    # SK8 1.2 PPC: the descriptor names stub+2, where execution dies
+    # at entry+4; the stub itself is clean Metrowerks code just below.
+    code = _DESCRIPTOR_STUB + b"\x4e\x80\x00\x20" * 2
+    loaded = PefLoader().load(PefContainer(_sk8_container(code)), _Mem(), [])
+    assert loaded.entry_pc == 0x10000
+    assert loaded.toc_base == 0x10020
+
+
+def test_an_entry_two_bytes_past_no_stub_is_left_alone():
+    code = b"\x4e\x80\x00\x20" * 8                    # blr x8, no stub
+    loaded = PefLoader().load(PefContainer(_sk8_container(code)), _Mem(), [])
+    assert loaded.entry_pc == 0x10002
+
+
 def test_cfrg_data_fork_offset():
     cfrg = bytearray(80)
     cfrg[32:36] = b"pwpc"                       # arch

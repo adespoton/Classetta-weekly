@@ -226,6 +226,13 @@ class MainWindow(QMainWindow):
         self._show_in_manager_action = QAction("Show in &File Manager", self)
         self._show_in_manager_action.triggered.connect(self.show_selected_in_manager)
         self._printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        # Label-print position for this window: the first sheet cell to
+        # print on and the horizontal/vertical nudge, as set by Start
+        # Printing From… and Tweak Position….  The sheet dialog opens
+        # with these and its edits come back here.
+        self._print_start_cell = 0
+        self._print_x_offset_mm = 0.0
+        self._print_y_offset_mm = 0.0
         self._page_setup_action = QAction("Page &Setup…", self)
         self._page_setup_action.triggered.connect(self.page_setup)
         self._print_action = QAction("&Print…", self)
@@ -821,8 +828,15 @@ class MainWindow(QMainWindow):
         if self._document is None:
             return
         dialog = SheetDialog(self._document.label_nodes(),
-                             self._template_store, self)
+                             self._template_store, self,
+                             start_cell=self._print_start_cell,
+                             x_offset_mm=self._print_x_offset_mm,
+                             y_offset_mm=self._print_y_offset_mm)
         dialog.exec()
+        layout = dialog.sheet_layout()
+        self._print_start_cell = layout.start_cell
+        self._print_x_offset_mm = layout.x_offset_mm
+        self._print_y_offset_mm = layout.y_offset_mm
 
     def _append_scanned(self, scanned: CatalogDocument,
                         parent_index: int | None = None) -> int:
@@ -1780,7 +1794,45 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Selected {len(nodes)} labeled item(s)")
 
     def start_printing_from(self) -> None:
-        self.statusBar().showMessage("Print from position — not yet implemented")
+        """Choose the first sheet cell the next label print starts on,
+        for reprinting onto a partly-used sheet."""
+        value, ok = QInputDialog.getInt(
+            self, "Start Printing From…",
+            "First cell to print on (0 is the top-left cell):",
+            self._print_start_cell, 0, 1000)
+        if ok:
+            self._print_start_cell = value
+            self.statusBar().showMessage(
+                f"Label printing starts at cell {value}")
 
     def tweak_position(self) -> None:
-        self.statusBar().showMessage("Tweak position — not yet implemented")
+        """Nudge the next label print by millimetres, to suit how the
+        sheet sits in the printer."""
+        from PyQt6.QtWidgets import QDialogButtonBox, QDoubleSpinBox, QFormLayout
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Tweak Position…")
+        form = QFormLayout(dialog)
+        spins = {}
+        for label, current in (("Horizontal offset", self._print_x_offset_mm),
+                               ("Vertical offset", self._print_y_offset_mm)):
+            spin = QDoubleSpinBox(dialog)
+            spin.setRange(-100.0, 100.0)
+            spin.setDecimals(1)
+            spin.setSuffix(" mm")
+            spin.setValue(current)
+            spins[label] = spin
+            form.addRow(label, spin)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel, dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec():
+            self._print_x_offset_mm = spins["Horizontal offset"].value()
+            self._print_y_offset_mm = spins["Vertical offset"].value()
+            self.statusBar().showMessage(
+                "Label print offset "
+                f"{self._print_x_offset_mm:g} mm horizontally, "
+                f"{self._print_y_offset_mm:g} mm vertically")

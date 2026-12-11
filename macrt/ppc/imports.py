@@ -60,6 +60,9 @@ class ImportInfo:
         return self.name == EXIT_NAME
 
 
+DATA_SYMBOL_SIZE = 4096   # storage handed to one data import (see below)
+
+
 @dataclass
 class ImportSpace:
     """The synthesized import region: resolved values for the
@@ -68,9 +71,20 @@ class ImportSpace:
 
     values: list[int] = field(default_factory=list)
     stub_map: dict[int, ImportInfo] = field(default_factory=dict)
+    infos: list[ImportInfo] = field(default_factory=list)
     exit_stub: int = 0
     trap_stub: int = 0
     end: int = 0
+
+
+def import_space_size(symbols: list[PefImportedSymbol]) -> int:
+    """Bytes ``build_import_space`` will lay out for ``symbols``, header
+    stubs included, so the caller can size the PEF's heap block first."""
+    size = 32                                   # exit stub + trap stub
+    for sym in symbols:
+        size += DATA_SYMBOL_SIZE if sym.symbol_class == 1 else 32
+        size = _align16(size)
+    return size
 
 
 def _align16(value: int) -> int:
@@ -82,8 +96,12 @@ def build_import_space(mem, symbols: list[PefImportedSymbol],
     """Lay out stubs/descriptors/data for ``symbols`` at ``start`` in
     guest memory (``mem`` needs ``w32``).  Text symbols (class 2, or
     unknown class 0) get descriptor + stub; data symbols (class 1) get
-    a zeroed 64-byte allocation.  Returns the resolved value per symbol
-    in index order — the list the relocation program consumes."""
+    DATA_SYMBOL_SIZE bytes of zeroed storage: the exporting fragment's
+    own global, whose true size macrt doesn't carry, so the slab is
+    generous — RealPlayer G2's __gSLMGlobal has fields at +0x74, past
+    the 64 bytes a token allocation would give it, and writes there
+    would land in the next import.  Returns the resolved value per
+    symbol in index order — the list the relocation program consumes."""
     space = ImportSpace()
     cursor = _align16(start)
     toc = toc_base or 0
@@ -103,10 +121,11 @@ def build_import_space(mem, symbols: list[PefImportedSymbol],
     for index, sym in enumerate(symbols):
         info = ImportInfo(index, sym.library, sym.name, sym.symbol_class,
                           sym.weak)
+        space.infos.append(info)
         if sym.symbol_class == 1:
             info.data_addr = cursor
             space.values.append(cursor)
-            cursor += 64
+            cursor += DATA_SYMBOL_SIZE
         else:
             info.stub_addr = cursor
             info.descriptor_addr = cursor + 16
@@ -183,11 +202,19 @@ def _tick_count(t, cpu):
     return t.tb.TickCount() & 0xFFFFFFFF
 
 
+def _trace_event(name, got, ev):
+    if got and _trace_enabled():
+        msg = ev.message.addr if hasattr(ev.message, "addr") else int(ev.message or 0)
+        print(f"PPC{ name} -> what={ev.what} where=({ev.where.h},{ev.where.v}) "
+              f"msg={msg:#x} when={ev.when}", flush=True)
+
+
 def _get_next_event(t, cpu):
     got, ev = t.tb.GetNextEvent(_arg(cpu, 1) & 0xFFFF)
     ev_p = _arg(cpu, 2)
     if ev_p:
         t.write_event(ev_p, ev)
+    _trace_event("EVENT GetNextEvent", got, ev)
     return 1 if got else 0
 
 
@@ -196,6 +223,7 @@ def _wait_next_event(t, cpu):
     ev_p = _arg(cpu, 2)
     if ev_p:
         t.write_event(ev_p, ev)
+    _trace_event("EVENT WaitNextEvent", got, ev)
     return 1 if got else 0
 
 
@@ -243,9 +271,19 @@ def _front_window(t, cpu):
     return _ptr(t, t.tb.FrontWindow())
 
 
+def _point_value(cpu, n: int = 1):
+    """A Point passed by value in register n: the PPC convention packs
+    a 4-byte struct into one register (v in the high half, h in the low).
+    Reading it as a pointer dereferences garbage (BSNG's PPC host spent
+    its event loop in FindWindow at $8E400015 that way)."""
+    from ..toolbox.types import Point
+    packed = _arg(cpu, n) & 0xFFFFFFFF
+    return Point(_s16(packed >> 16), _s16(packed & 0xFFFF))
+
+
 def _find_window(t, cpu):
     # FindWindow(pt, &window) -> part code; window pointer via arg 2.
-    code, rec = t.tb.FindWindow(t.point(_arg(cpu, 1)))
+    code, rec = t.tb.FindWindow(_point_value(cpu, 1))
     out = _arg(cpu, 2)
     if out:
         t.mem.w32(out, _ptr(t, rec))
@@ -316,10 +354,26 @@ def _get_menu(t, cpu):
     return _handle_addr(rec)
 
 
+def _menu_from_handle(t, handle):
+    """The MenuInfo for a guest handle, never raising: handles that
+    aren't menus (or test doubles without Runner.menu) give None."""
+    fn = getattr(t, "menu", None)
+    if not fn or not handle:
+        return None
+    try:
+        return fn(handle)
+    except Exception:
+        return None
+
+
 def _insert_menu(t, cpu):
+    # InsertMenu(menu, beforeID): the menu comes by handle, and a menu
+    # not yet in the bar is in no list to search -- BSNG's PPC host
+    # GetMenu+InsertMenus four menus at startup and every one was
+    # dropped, leaving the bar empty and CountMItems answering 0.
+    # Runner.menu builds the MenuInfo straight from the handle.
     handle = _arg(cpu, 1)
-    rec = next((m for m in t.process.menus
-                if getattr(m, "handle", None) == handle), None)
+    rec = _menu_from_handle(t, handle)
     if rec is None:
         rec = t.tb.GetMHandle(_s16(_arg(cpu, 2))) if _arg(cpu, 2) else None
     if rec is not None:
@@ -328,9 +382,25 @@ def _insert_menu(t, cpu):
 
 
 def _menu_by_id(t, cpu, n=1):
-    want = _s16(_arg(cpu, n))
+    """The menu for argument n, by MenuHandle first and menuID second.
+
+    EnableItem/DisableItem/CheckItem/SetItemMark/SetItem/GetItem/
+    CountMItems all take the handle, not the ID: BSNG's PPC host passes
+    handles like $8310C, and reading the low word as an ID found no
+    menu, so every call raised (swallowed as a 0 return) and no item
+    was ever enabled or disabled."""
+    handle = _arg(cpu, n)
     for m in t.process.menus:
-        if getattr(m, "menu_id", None) == want:
+        if getattr(m, "handle", None) == handle:
+            return m
+    # A menu GetMenu made but not yet InsertMenu'd is in no list, yet
+    # its handle is a plain heap handle: build the record from it.
+    rec = _menu_from_handle(t, handle)
+    if rec is not None:
+        return rec
+    want = _s16(handle)
+    for m in t.process.menus:
+        if getattr(m, "id", None) == want:
             return m
     return t.tb.GetMHandle(want)
 
@@ -341,7 +411,7 @@ def _get_m_handle(t, cpu):
 
 
 def _menu_select(t, cpu):
-    return t.tb.MenuSelect(t.point(_arg(cpu, 1))) & 0xFFFFFFFF
+    return t.tb.MenuSelect(_point_value(cpu, 1)) & 0xFFFFFFFF
 
 
 def _menu_key(t, cpu):
@@ -368,18 +438,52 @@ def _count_m_items(t, cpu):
     return t.tb.CountMItems(rec) if rec is not None else 0
 
 
+def _menu_item_flag(t, cpu, enabled: bool):
+    rec = _menu_by_id(t, cpu)
+    if rec is not None:
+        (t.tb.EnableItem if enabled else t.tb.DisableItem)(rec, _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _menu_item_checked(t, cpu):
+    rec = _menu_by_id(t, cpu)
+    if rec is not None:
+        t.tb.CheckItem(rec, _s16(_arg(cpu, 2)), bool(_arg(cpu, 3) & 0xFF))
+    return 0
+
+
+def _menu_item_mark(t, cpu):
+    rec = _menu_by_id(t, cpu)
+    if rec is not None:
+        t.tb.SetItemMark(rec, _s16(_arg(cpu, 2)), chr(_arg(cpu, 3) & 0xFF))
+    return 0
+
+
 # --- memory manager ------------------------------------------------------
 
 def _heap(t):
     return t.process.heap
 
 
+def _alloc(t, cpu, clear=False, handle=True):
+    # NewHandle/NewPtr (and Clear variants): publish the heap's error
+    # to the MemErr global as the 68k glue does — BSNG tests MemError
+    # after allocating a fallback icon and bailed on a stale -108
+    # from an earlier failure because success never cleared it.
+    heap = _heap(t)
+    size = _arg(cpu, 1) & 0xFFFFFFFF
+    result = (heap.new_handle(size, clear=clear) if handle
+              else heap.new_ptr(size, clear=clear))
+    t.set_mem_err(heap.error)
+    return result
+
+
 def _new_handle(t, cpu):
-    return _heap(t).new_handle(_arg(cpu, 1) & 0xFFFFFFFF)
+    return _alloc(t, cpu)
 
 
 def _new_ptr(t, cpu):
-    return _heap(t).new_ptr(_arg(cpu, 1) & 0xFFFFFFFF)
+    return _alloc(t, cpu, handle=False)
 
 
 def _ptr_and_hand(t, cpu):
@@ -473,15 +577,19 @@ def _get_ptr_size(t, cpu):
 
 def _set_handle_size(t, cpu):
     h = _arg(cpu, 1)
+    heap = _heap(t)
     if h:
-        _heap(t).set_handle_size(h, _arg(cpu, 2) & 0xFFFFFFFF)
+        heap.set_handle_size(h, _arg(cpu, 2) & 0xFFFFFFFF)
+        t.set_mem_err(heap.error)
     return 0
 
 
 def _set_ptr_size(t, cpu):
     p = _arg(cpu, 1)
+    heap = _heap(t)
     if p:
-        _heap(t).set_ptr_size(p, _arg(cpu, 2) & 0xFFFFFFFF)
+        heap.set_ptr_size(p, _arg(cpu, 2) & 0xFFFFFFFF)
+        t.set_mem_err(heap.error)
     return 0
 
 
@@ -810,15 +918,64 @@ def _get_shared_library(t, cpu):
     return 0
 
 
+def _dynamic_data_symbol_addr(t, name):
+    """A synthesized data symbol (FindSymbol for a global the fragment
+    would have provided): a zeroed block in the app heap, cached per
+    name, whose words all hold one generic routine descriptor -- a
+    stub whose by-name dispatch returns 0.  RealPlayer G2 looks up
+    __gSLMGlobal and dispatches methods through its fields (+0x10,
+    +0x74): with no block at all it branched through an unwritten
+    out-pointer and died at PC 4; with a zeroed block it would branch
+    through a null field.  Stub descriptors in every word turn those
+    dispatches into clean no-op returns, and plain reads/writes of
+    the struct land in real guest RAM.  It is not the fragment's own
+    global -- nothing here invents its real contents -- but the app
+    can initialise and use the storage."""
+    cache = getattr(t.process, "ppc_dynamic_data_symbols", None)
+    if cache is None:
+        cache = t.process.ppc_dynamic_data_symbols = {}
+    if name in cache:
+        return cache[name]
+    method = _dynamic_symbol_addr(t, name + "#method")
+    if not method:
+        return 0
+    block = t.process.heap.new_ptr(4096, clear=True)
+    if not block:
+        return 0
+    for at in range(block, block + 4096, 4):
+        t.mem.w32(at, method)
+    cache[name] = block
+    return block
+
+
 def _find_symbol(t, cpu):
     # FindSymbol(connID, ConstStr255Param, void **symbol): hand back a
     # descriptor for a synthesized stub of that name.
     name = _pstr(t, cpu, 2)
+    # A name the app also statically imports resolves to that import's
+    # own storage/descriptor — the two bindings must be one address,
+    # or the app would see two different globals under one name.  The
+    # import's PEF symbol class says data or text, which the __-prefix
+    # guess below cannot.
+    known = getattr(t.process, "ppc_imports", {}).get(name)
+    if known is not None:
+        addr = known.data_addr if known.symbol_class == 1 else known.descriptor_addr
+        out = _arg(cpu, 3)
+        if out and addr:
+            t.mem.w32(out, addr)
+        if _trace_enabled():
+            print(f"PPCFINDSYM {name!r} (static import) -> {addr or 0:#x}", flush=True)
+        return 0 if addr else -43          # fnfErr
     if name.startswith('__') and name.lstrip('_') not in HANDLERS:
         # A data symbol (RealPlayer's __gSLMGlobal global struct):
-        # only callable stubs can be synthesized, and a descriptor
-        # read back as data faults worse than failing the lookup.
-        return -43          # fnfErr
+        # hand back synthesized storage, not a callable descriptor.
+        addr = _dynamic_data_symbol_addr(t, name)
+        out = _arg(cpu, 3)
+        if out and addr:
+            t.mem.w32(out, addr)
+        if _trace_enabled():
+            print(f"PPCFINDSYM {name!r} (data) -> {addr:#x}", flush=True)
+        return 0 if addr else -43          # fnfErr
     addr = _dynamic_symbol_addr(t, name)
     out = _arg(cpu, 3)
     if out and addr:
@@ -890,15 +1047,270 @@ def _set_port(t, cpu):
     return 0
 
 
+def _deref_function_descriptor(t, addr: int, toc_hint: int = 0):
+    """(code, toc) if addr points at a CFM function descriptor -- the
+    two words [code address, TOC] a PPC fragment's ProcPtrs point at --
+    else None.
+
+    BSNG's PPC host hands NewRoutineDescriptor its handler ProcPtrs,
+    which are pointers to such descriptor pairs in its data section
+    ($151280, $151288, ... spaced 8 bytes apart), not code addresses.
+    Storing the descriptor address itself as the code word made every
+    callback execute its own descriptor: invalid-instruction exception
+    $60 at the AE handler, taking the Open Application event (and the
+    window it opens) with it.  A pair counts when its TOC word is the
+    fragment's TOC anchor -- a function's second instruction equalling
+    that exact address is not a plausible accident."""
+    if not addr:
+        return None
+    base = getattr(t.process, "ppc_toc_base", 0) or 0
+    hint = toc_hint or base
+    try:
+        code = t.mem.r32(addr)
+        toc = t.mem.r32(addr + 4)
+    except Exception:
+        return None
+    if code and code % 4 == 0 and code != addr and toc and toc == hint:
+        return code, toc
+    return None
+
+
 def _new_routine_descriptor(t, cpu):
     # NewRoutineDescriptor(proc, creator, reserves, data, ...) -> UPP:
-    # a 16-byte descriptor [code, toc, ISA=PPC, ...] in the heap.
+    # a 16-byte descriptor [code, toc, ISA=PPC, ...] in the heap.  The
+    # ISA word at +8 (2) is the marker parse_routine_descriptor_entry
+    # recognizes for descriptors macrt itself made; a guest-made
+    # descriptor follows the Mixed Mode layout parsed there instead.
+    # proc may be a plain code address or a pointer to the fragment's
+    # own [code, toc] function descriptor; the latter is dereferenced
+    # so the UPP names real code (see _deref_function_descriptor).
+    proc_addr = _arg(cpu, 1)
+    derefed = _deref_function_descriptor(t, proc_addr)
+    code, toc = derefed if derefed else (
+        proc_addr, getattr(t.process, "ppc_toc_base", 0) or 0)
     p = _heap(t).new_ptr(16, clear=True)
     if p:
-        t.mem.w32(p, _arg(cpu, 1))
-        t.mem.w32(p + 4, t.process.ppc_toc_base or 0)
+        t.mem.w32(p, code)
+        t.mem.w32(p + 4, toc)
         t.mem.w16(p + 8, 2)             # ISA: PowerPC
     return p
+
+
+def parse_routine_descriptor_entry(t, addr: int):
+    """(entry point, TOC) for a routine descriptor at addr, or (0, 0).
+
+    Three layouts reach macrt: its own NewRoutineDescriptor blocks
+    ([code, toc, ISA=2, ...]); a Mixed Mode descriptor ([ProcInfo,
+    ISA byte at +4, address at +8, TOC at +12] -- a fat descriptor's
+    first entry is at +4, as macrt.mixed_mode parses them); and a
+    plain code address, which a caller with no descriptor passes
+    straight through."""
+    if not addr:
+        return 0, 0
+    mem = t.mem
+    entry = toc = 0
+    try:
+        if mem.r16(addr + 8) == 2 and not mem.r32(addr + 12):
+            entry, toc = mem.r32(addr), mem.r32(addr + 4)
+        else:
+            from ..mixed_mode import parse_routine_descriptor, ISA_POWERPC
+            desc = parse_routine_descriptor(mem.r32, addr)
+            if desc is not None and desc.isa == ISA_POWERPC:
+                # A fat descriptor's first entry starts at +4, so its
+                # TOC word is at +16, not +12.
+                toc_at = addr + (16 if desc.fat else 12)
+                entry, toc = desc.address, mem.r32(toc_at)
+    except Exception:
+        return 0, 0
+    if not entry:
+        # A plain address: a code entry, or a pointer to the fragment's
+        # own [code, toc] function descriptor passed straight through.
+        derefed = _deref_function_descriptor(t, addr)
+        if derefed:
+            return derefed
+        return addr, getattr(t.process, "ppc_toc_base", 0) or 0
+    # A descriptor's address word may itself name a [code, toc] pair in
+    # the fragment (a ProcPtr stored, not yet dereferenced).
+    derefed = _deref_function_descriptor(t, entry, toc)
+    return derefed if derefed else (entry, toc)
+
+
+def call_ppc_routine(t, cpu, entry: int, toc: int, args) -> int:
+    """Run a PowerPC routine nested inside the current import dispatch
+    and return its r3, with the caller's registers restored after.
+
+    This is the PPC half of mixed mode: AE handlers, dialog filters and
+    CallUniversalProc all reach guest PPC code this way (a nested
+    cpu.run to the process's exit stub, dispatching any imports the
+    routine itself makes).  Runner.call's PPC branch used to save and
+    restore the same context and return 0, so every PPC callback was a
+    silent no-op."""
+    proc = t.process
+    exit_stub = getattr(proc, "ppc_exit_stub", None)
+    if not entry or not exit_stub:
+        return 0
+    depth = getattr(proc, "_ppc_call_depth", 0)
+    if depth > 8:
+        log.warning("PPC nested call too deep at $%08X", entry)
+        return 0
+    proc._ppc_call_depth = depth + 1
+    ctx = cpu.context()
+    result = 0
+    from ..toolbox.events import ProcessKilled
+    try:
+        for i, value in enumerate(args):
+            cpu.set_r(3 + i, value & 0xFFFFFFFF)
+        cpu.set_r(2, toc or getattr(proc, "ppc_toc_base", 0) or 0)
+        cpu.set_lr(exit_stub)
+        cpu.pc = entry
+        stub_map = getattr(proc, "ppc_stub_map", None) or {}
+        while True:
+            event = cpu.run(exit_stub)
+            if event.kind == "until":
+                result = cpu.r(3)
+                break
+            if event.kind != "trap":
+                log.warning("PPC nested call at $%08X stopped: %s $%X",
+                            entry, event.kind, event.detail or 0)
+                break
+            info = stub_map.get(event.at)
+            if info is not None:
+                got = dispatch_import(t, cpu, info)
+                if got is None:         # ExitToShell inside the callback
+                    break
+                cpu.set_r(3, got & 0xFFFFFFFF)
+                if not cpu.lr:
+                    break
+                cpu.pc = cpu.lr
+                continue
+            got = t.ppc_dispatcher.dispatch(cpu, event.detail)
+            if got is not None:
+                cpu.set_r(3, got & 0xFFFFFFFF)
+    except ProcessKilled:
+        raise           # survey/host shutdown: not a guest fault
+    except Exception:
+        log.exception("PPC nested call at $%08X raised", entry)
+    finally:
+        proc._ppc_call_depth = depth
+        cpu.restore(ctx)
+        if getattr(cpu, "_fresh", False):
+            cpu._fresh = False
+    return result & 0xFFFFFFFF
+
+
+def _load_cppc_fragment(t, upp: int):
+    """(entry, TOC) for a CPPC plugin buffer at ``upp``, loaded and
+    relocated as its own fragment, or None if ``upp`` is not one.
+
+    BSNG's PPC host passes ``*CPPC_handle`` -- the plugin resource's
+    data start -- straight as the UPP to CallUniversalProc, expecting
+    the CFM loader (which macrt replaces) to have turned that buffer
+    into a callable fragment.  The buffer is a 32-byte header
+    ($AAFE0700, ..., PEF offset at +20) followed by a PEF container;
+    loading it the way the display loads the host PEF -- heap block,
+    import space bound to the by-name dispatch, PefLoader relocation
+    -- gives the entry descriptor in its data section a real code
+    address and TOC, and its imports stubs whose descriptors carry
+    the plugin's own TOC.  Results are cached per buffer contents:
+    the same plugin is called for Init, CalcHit and Cleanup."""
+    mem = t.mem
+    try:
+        if not upp or mem.r32(upp) != 0xAAFE0700:
+            return None
+        off = mem.r32(upp + 20)
+        if not 0 < off < 0x10000:
+            off = 32
+        pef = upp + off
+        if mem.r32(pef) != 0x4A6F7921 or mem.r32(pef + 4) != 0x70656666:
+            return None                     # 'Joy!' / 'peff'
+        proc = t.process
+        key = (upp, mem.read(upp, 64))
+        cache = getattr(proc, "_ppc_cppc", None)
+        if cache is None:
+            cache = proc._ppc_cppc = {}
+        if key in cache:
+            return cache[key]
+        from ..pef import PefContainer, PefLoader
+        blob = mem.read(pef, 4096)
+        container = PefContainer(blob)
+        needed = max((s.container_offset + s.packed_size
+                      for s in container.sections), default=0)
+        if needed > len(blob):
+            container = PefContainer(mem.read(pef, needed))
+        symbols = container.imported_symbols()
+        loader = PefLoader()
+        _, span = loader.layout(container, 0)
+        span += import_space_size(symbols) + 16
+        block = _heap(t).new_ptr(span, clear=True)
+        if not block:
+            system = getattr(t, "system", None)
+            if system is not None:
+                block = system.temp_heap().new_ptr(span, clear=True)
+        if not block:
+            return None
+        base = (block + 15) & ~15
+        layout, sections_end = loader.layout(container, base)
+        toc_base = loader.toc_base(container, layout)
+        space = build_import_space(mem, symbols, toc_base, sections_end)
+        loaded = loader.load(container, mem, space.values, base)
+        if not loaded.entry_pc:
+            return None
+        stub_map = getattr(proc, "ppc_stub_map", None)
+        if stub_map is None:
+            stub_map = proc.ppc_stub_map = {}
+        for addr, info in space.stub_map.items():
+            if addr != space.exit_stub:     # the host's exit stub stays
+                stub_map[addr] = info
+        result = (loaded.entry_pc, loaded.toc_base or toc_base or 0)
+        cache[key] = result
+        if _trace_enabled():
+            print(f"PPCCPPC loaded upp={upp:#x} entry={result[0]:#x} "
+                  f"toc={result[1]:#x} imports={len(symbols)}", flush=True)
+        return result
+    except Exception:
+        log.exception("CPPC load at $%08X failed", upp)
+        return None
+
+
+def _call_universal_proc(t, cpu):
+    # CallUniversalProc(UniversalProcPtr, ProcInfoType, ...) -> result:
+    # the routine's own arguments follow in r5..., as the calling PPC
+    # code left them (with stack copies at SP+8 for stack routines).
+    # BSNG's PPC host calls its CPPC plugins exactly this way: UPP in
+    # r3, the plugin's __procinfo in r4, the BSNGParamBlock in r5/on
+    # the stack.
+    upp = _arg(cpu, 1)
+    cppc = _load_cppc_fragment(t, upp)
+    if cppc is not None:
+        entry, toc = cppc
+    else:
+        entry, toc = parse_routine_descriptor_entry(t, upp)
+    if not entry:
+        return 0
+    args = [_arg(cpu, n) for n in range(3, 11)]
+    if not any(args):
+        sp = cpu.r(1)
+        if sp:
+            try:
+                args = [t.mem.r32(sp + 8 + 4 * i) for i in range(4)]
+            except Exception:
+                pass
+    result = call_ppc_routine(t, cpu, entry, toc, args[:4])
+    if _trace_enabled() and cppc is not None and args and args[0]:
+        # BSNG plugins return void; what matters is the ParamBlock they
+        # leave behind (error @156, itemValue[] @190).
+        pb = args[0]
+        try:
+            vals = []
+            for i in range(2):
+                p = t.mem.r32(pb + 190 + 4 * i)
+                vals.append(t.str255(p) if p else None)
+            print(f"PPCCALL entry={entry:#x} msg={t.mem.r16s(pb)} "
+                  f"item={t.mem.r32(pb + 2):#x} err={_s32(t.mem.r32(pb + 156))} "
+                  f"itemValue={vals!r} -> {result:#x}", flush=True)
+        except Exception:
+            pass
+    return result
 
 
 # --- parameter-block file calls -------------------------------------------
@@ -1137,29 +1549,24 @@ def _ae_manager_info(t, cpu):
     return 0
 
 
-def _ae_create_list(t, cpu):
-    # AECreateList(factoring, factoredSize, isRecord, AEDescPtr) -> OSErr
-    return 0
-
-
-def _ae_duplicate_desc(t, cpu):
-    # AEDuplicateDesc(AEDescPtr, AEDescPtr) -> OSErr
-    return 0
-
-
-def _ae_set_object_callbacks(t, cpu):
-    # AESetObjectCallbacks(...) -> OSErr
-    return 0
-
-
 def _set_menu_item_text(t, cpu):
     # SetMenuItemText(MenuHandle, item, Str255) -> OSErr
+    rec = _menu_by_id(t, cpu, 1)
+    if rec is not None:
+        t.tb.SetItem(rec, _s16(_arg(cpu, 2)), _pstr(t, cpu, 3))
     return 0
 
 
 def _os_event_avail(t, cpu):
-    # OSEventAvail(eventMask, EventRecordPtr) -> Boolean
-    return 0
+    # OSEventAvail(eventMask, EventRecordPtr) -> Boolean: the event
+    # GetNextEvent would return, left queued, as EventAvail does.  The
+    # old stub always answered false and wrote nothing, so BSNG's PPC
+    # host polled a zeroed event record in its idle loop.
+    got, ev = t.process.events.peek(_arg(cpu, 1) & 0xFFFF, t.tb._next_update)
+    ev_p = _arg(cpu, 2)
+    if ev_p:
+        t.write_event(ev_p, ev)
+    return 1 if got else 0
 
 
 def _set_rect_rgn(t, cpu):
@@ -1216,11 +1623,11 @@ def _pb_h_get_vol_parms_sync(t, cpu):
 
 
 def _get_device_list(t, cpu):
-    # GetDeviceList() -> UnitHandle - returns device list handle
-    h = t.process.heap.new_handle(4, clear=True)
-    if h:
-        return h
-    return 0
+    # GetDeviceList() -> GDHandle: head of the guest-memory device
+    # list. The old stub allocated a fresh dummy handle per call, so
+    # BSNG's device walk never terminated (25k GetNextDevice calls).
+    from ..m68k.glue_color import GetDeviceList
+    return GetDeviceList(t)
 
 
 def _pb_h_open_df_sync(t, cpu):
@@ -1234,16 +1641,15 @@ def _set_zone(t, cpu):
 
 
 def _test_device_attribute(t, cpu):
-    # TestDeviceAttribute(device, attribute) -> Boolean
-    return 0
+    # TestDeviceAttribute(device, attribute) -> Boolean (low byte of r3)
+    from ..m68k.glue_color import TestDeviceAttribute
+    return 1 if TestDeviceAttribute(t, _arg(cpu, 1), _s16(_arg(cpu, 2))) else 0
 
 
 def _get_next_device(t, cpu):
-    # GetNextDevice(device) -> UnitHandle
-    h = t.process.heap.new_handle(4, clear=True)
-    if h:
-        return h
-    return 0
+    # GetNextDevice(device) -> GDHandle (0 at the end of the list)
+    from ..m68k.glue_color import GetNextDevice
+    return GetNextDevice(t, _arg(cpu, 1))
 
 
 def _get_process_information(t, cpu):
@@ -1293,42 +1699,119 @@ def _ae_object_init(t, cpu):
 
 def _ae_install_object_accessor(t, cpu):
     # AEInstallObjectAccessor(DescType, DescType, ProcPtr, LONGINT, Boolean) -> OSErr
-    return 0
+    from ..m68k.glue_aevents import AEInstallObjectAccessor
+    return AEInstallObjectAccessor(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3),
+                                   _arg(cpu, 4), bool(_arg(cpu, 5) & 0xFF)) & 0xFFFF
+
+
+def _ae_set_object_callbacks(t, cpu):
+    from ..m68k.glue_aevents import AESetObjectCallbacks
+    return AESetObjectCallbacks(t, *[_arg(cpu, n) for n in range(1, 8)]) & 0xFFFF
 
 
 def _ae_create_desc(t, cpu):
-    # AECreateDesc(DescType, Ptr, LONGINT, AEDescPtr) -> OSErr
-    return 0
+    # AECreateDesc(DescType, Ptr, LONGINT, AEDescPtr) -> OSErr.  BSNG's
+    # PPC host builds its 'psn ' and 'type' descriptors through this at
+    # startup; the old stub returned 0 without writing the result, so
+    # every descriptor it made stayed zeroed.
+    from ..m68k.glue_aevents import AECreateDesc
+    return AECreateDesc(t, _arg(cpu, 1), _arg(cpu, 2), _s32(_arg(cpu, 3)),
+                        _arg(cpu, 4)) & 0xFFFF
+
+
+def _ae_create_list(t, cpu):
+    # AECreateList(void*, LONGINT, Boolean, AEDescListPtr) -> OSErr
+    from ..m68k.glue_aevents import AECreateList
+    return AECreateList(t, _arg(cpu, 1), _s32(_arg(cpu, 2)),
+                        bool(_arg(cpu, 3) & 0xFF), _arg(cpu, 4)) & 0xFFFF
 
 
 def _ae_create_apple_event(t, cpu):
     # AECreateAppleEvent(DescType, DescType, AEAddressDesc, LONGINT, LONGINT, AppleEventPtr) -> OSErr
-    return 0
+    from ..m68k.glue_aevents import AECreateAppleEvent
+    return AECreateAppleEvent(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3),
+                              _s32(_arg(cpu, 4)), _s32(_arg(cpu, 5)), _arg(cpu, 6)) & 0xFFFF
 
 
 def _ae_dispose_desc(t, cpu):
     # AEDisposeDesc(AEDescPtr) -> OSErr
-    return 0
+    from ..m68k.glue_aevents import AEDisposeDesc
+    return AEDisposeDesc(t, _arg(cpu, 1)) & 0xFFFF
+
+
+def _ae_duplicate_desc(t, cpu):
+    from ..m68k.glue_aevents import AEDuplicateDesc
+    return AEDuplicateDesc(t, _arg(cpu, 1), _arg(cpu, 2)) & 0xFFFF
+
+
+def _ae_put_desc(t, cpu):
+    # AEPutDesc(AEDescListPtr, LONGINT, AEDescPtr) -> OSErr
+    from ..m68k.glue_aevents import AEPutDesc
+    return AEPutDesc(t, _arg(cpu, 1), _s32(_arg(cpu, 2)), _arg(cpu, 3)) & 0xFFFF
+
+
+def _ae_put_param_desc(t, cpu):
+    from ..m68k.glue_aevents import AEPutParamDesc
+    return AEPutParamDesc(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3)) & 0xFFFF
+
+
+def _ae_count_items(t, cpu):
+    from ..m68k.glue_aevents import AECountItems
+    return AECountItems(t, _arg(cpu, 1), _arg(cpu, 2)) & 0xFFFF
+
+
+def _ae_install_event_handler(t, cpu):
+    # AEInstallEventHandler(DescType, DescType, ProcPtr, LONGINT, Boolean):
+    # the proc is a routine descriptor (a UPP); glue_aevents.handle calls
+    # it back through Runner.call, which parses the descriptor.
+    from ..m68k.glue_aevents import AEInstallEventHandler
+    return AEInstallEventHandler(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3),
+                                 _arg(cpu, 4), bool(_arg(cpu, 5) & 0xFF)) & 0xFFFF
+
+
+def _ae_remove_event_handler(t, cpu):
+    from ..m68k.glue_aevents import AERemoveEventHandler
+    return AERemoveEventHandler(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3),
+                                bool(_arg(cpu, 4) & 0xFF)) & 0xFFFF
+
+
+def _ae_process_apple_event(t, cpu):
+    # AEProcessAppleEvent(const EventRecord*) -> OSErr: dispatches the
+    # queued high-level event to the handler table above.
+    from ..m68k.glue_aevents import AEProcessAppleEvent
+    return AEProcessAppleEvent(t, _arg(cpu, 1)) & 0xFFFF
+
+
+def _ae_manager_info(t, cpu):
+    from ..m68k.glue_aevents import AEManagerInfo
+    return AEManagerInfo(t, _arg(cpu, 1), _arg(cpu, 2)) & 0xFFFF
 
 
 def _ae_put_param_ptr(t, cpu):
     # AEPutParamPtr(AppleEvent, AEKeyword, DescType, Ptr, LONGINT) -> OSErr
-    return 0
+    from ..m68k.glue_aevents import AEPutParamPtr
+    return AEPutParamPtr(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3), _arg(cpu, 4),
+                         _s32(_arg(cpu, 5))) & 0xFFFF
 
 
 def _ae_send(t, cpu):
     # AESend(AppleEventPtr, AppleEventPtr, LONGINT, LONGINT, LONGINT, IdleProc, ProcPtr) -> OSErr
-    return 0
+    from ..m68k.glue_aevents import AESend
+    return AESend(t, *[_arg(cpu, n) for n in range(1, 8)]) & 0xFFFF
 
 
 def _fs_make_fsspec(t, cpu):
-    # FSMakeFSSpec(vRefNum, dirID, fileName, FSSpec*): the PPC FSSpec is
-    # long vRefNum, long parID, Str63 name — not the 68k glue's packed
-    # short/long layout.
+    # FSMakeFSSpec(vRefNum, dirID, fileName, FSSpec*). The FSSpec layout
+    # is the packed one the 68k glue uses (short vRefNum, long parID,
+    # Str63 name at +6): BSNG's PPC host reads the spec it asked us to
+    # fill exactly that way (vRef at +0, parID at +2, name at +6), and
+    # the long/long layout garbled parID into $FFFE0000, failing every
+    # PBGetCatInfo it built from the spec with dirNFErr (-120).
     from ..toolbox import files as fm
     from ..toolbox.files import FileError
     spec = _arg(cpu, 4)
     path = t.str255(_arg(cpu, 3)) if _arg(cpu, 3) else ""
+    err = 0
     try:
         vol, d, leaf = t.process.files.resolve(_s16(_arg(cpu, 1)),
                                                _s32(_arg(cpu, 2)), path)
@@ -1347,18 +1830,18 @@ def _fs_make_fsspec(t, cpu):
     except FileError as e:
         return e.code
     if spec:
-        t.mem.w32(spec, vol.vref & 0xFFFFFFFF)
-        t.mem.w32(spec + 4, parid)
-        t.set_str255(spec + 8, leaf[:63])
+        t.mem.w16(spec, vol.vref & 0xFFFF)
+        t.mem.w32(spec + 2, parid)
+        t.set_str255(spec + 6, leaf[:63])
     return err
 
 
 def _ppc_spec(t, spec):
-    # A PPC FSSpec: long vRefNum, long parID, Str63 name. The 68k glue's
-    # _spec parses the packed short/long layout, so PPC handlers unpack
-    # the spec themselves and call the Files layer directly.
-    return (_s32(t.mem.r32(spec)), _s32(t.mem.r32(spec + 4)),
-            t.str255(spec + 8))
+    # A PPC FSSpec, packed like the 68k one: short vRefNum, long parID,
+    # Str63 name at +6 (see _fs_make_fsspec). PPC handlers unpack the
+    # spec themselves and call the Files layer directly.
+    return (_s16(t.mem.r16(spec)), _s32(t.mem.r32(spec + 2)),
+            t.str255(spec + 6))
 
 
 def _fsp_create(t, cpu):
@@ -1428,9 +1911,9 @@ def _resolve_alias_file(t, cpu):
     from ..toolbox.files import FileError
     spec = _arg(cpu, 1)
     try:
-        vref = _s32(t.mem.r32(spec))
-        parid = _s32(t.mem.r32(spec + 4))
-        name = t.str255(spec + 8)
+        vref = _s16(t.mem.r16(spec))
+        parid = _s32(t.mem.r32(spec + 2))
+        name = t.str255(spec + 6)
         t.process.files.lookup_file(vref, parid, name)
         err = 0
     except FileError as e:
@@ -1467,6 +1950,25 @@ def _get_vol(t, cpu):
     out = _arg(cpu, 2)
     if out:
         t.mem.w16(out, given)
+    return 0
+
+
+def _h_get_vol(t, cpu):
+    # HGetVol(volName, vRefNum*, dirID*) -> OSErr: GetVol plus the
+    # current directory ID. BSNG's PPC host asks after its splash; with
+    # it unimplemented the outputs stayed zeroed.
+    vol, given, dirid = t.process.files.get_vol()
+    name_p = _arg(cpu, 1)
+    if name_p:
+        name = vol.name.encode("mac_roman", "replace")[:255]
+        t.mem.w8(name_p, len(name))
+        t.mem.write(name_p + 1, name)
+    out = _arg(cpu, 2)
+    if out:
+        t.mem.w16(out, given)
+    out = _arg(cpu, 3)
+    if out:
+        t.mem.w32(out, dirid)
     return 0
 
 
@@ -1539,11 +2041,11 @@ def _bit_set(t, cpu):
 
 
 def _new_handle_clear(t, cpu):
-    return _heap(t).new_handle(_arg(cpu, 1) & 0xFFFFFFFF, clear=True)
+    return _alloc(t, cpu, clear=True)
 
 
 def _new_ptr_clear(t, cpu):
-    return _heap(t).new_ptr(_arg(cpu, 1) & 0xFFFFFFFF, clear=True)
+    return _alloc(t, cpu, clear=True, handle=False)
 
 
 def _free_mem(t, cpu):
@@ -1599,9 +2101,31 @@ def _append_res_menu(t, cpu):
     return 0
 
 
+def _with_manual_port(t, make):
+    """Run a port-dependent allocation; if it failed because thePort
+    names a record the guest built by hand (BSNG fills its main
+    WindowRecord from a PPob template itself and never calls
+    NewWindow/SetPort for it), wrap that record as a GrafPort,
+    register it, and retry. On a real Mac thePort is just a global
+    QuickDraw reads, registered or not."""
+    h = make()
+    if h:
+        return h
+    try:
+        from ..m68k.glue_common import _the_port_var
+        from ..toolbox.quickdraw import GrafPort
+        p = t.mem.r32(_the_port_var(t)) & t.mem.system.addr_mask
+        if p and t.system.port_at(p) is None:
+            t.system.register(GrafPort(t.mem, p))
+            return make()
+    except Exception:
+        pass
+    return h
+
+
 def _te_new(t, cpu):
     from ..m68k.glue_textedit import TENew
-    return TENew(t, _arg(cpu, 1), _arg(cpu, 2))
+    return _with_manual_port(t, lambda: TENew(t, _arg(cpu, 1), _arg(cpu, 2)))
 
 
 def _lm_get_te_scrp_handle(t, cpu):
@@ -2000,10 +2524,11 @@ def _close_dialog(t, cpu):
 
 
 def _modal_dialog(t, cpu):
-    # The guest's filter UPP is a PowerPC descriptor macrt can't call
-    # from the 68k dialog glue; run the modal loop without a filter.
+    # ModalDialog(filterProc UPP, itemHit*): the 68k glue calls the
+    # filter back through Runner.call, whose PPC branch runs the
+    # guest's PowerPC filter nested (descriptor parsed there).
     from ..m68k.glue_dialogs import ModalDialog
-    ModalDialog(t, 0, _arg(cpu, 2))
+    ModalDialog(t, _arg(cpu, 1), _arg(cpu, 2))
     return 0
 
 
@@ -2055,8 +2580,645 @@ def _pen_normal(t, cpu):
 
 
 def _get_scrap(t, cpu):
-    # An empty clipboard: size 0, which is what an idle guest asks about.
+    from ..m68k.glue_scrap import GetScrap
+    # GetScrap(handle, type, offset*) -> long length; the glue writes
+    # through the out-pointer and returns the length (or noTypeErr).
+    result = GetScrap(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3))
+    return result & 0xFFFFFFFF
+
+
+def _zero_scrap(t, cpu):
+    from ..m68k.glue_scrap import ZeroScrap
+    return ZeroScrap(t) & 0xFFFF
+
+
+def _put_scrap(t, cpu):
+    # PutScrap(length, type, source) -> OSErr.  The CPPC BSNG plugins
+    # (Adobe SNC, the SDK example) put their result TEXT on the scrap.
+    from ..m68k.glue_scrap import PutScrap
+    return PutScrap(t, _s32(_arg(cpu, 1)), _arg(cpu, 2), _arg(cpu, 3)) & 0xFFFF
+
+
+def _string_to_num(t, cpu):
+    # StringToNum(Str255, long*) -> Boolean: value through the pointer,
+    # and true when a digit was converted (the 68k glue's last-four-bits
+    # rule).  Every CPPC BSNG plugin's calculator goes through this.
+    from ..m68k.glue_utilities import StringToNum
+    _none, value = StringToNum(t, _arg(cpu, 1))
+    out = _arg(cpu, 2)
+    if out:
+        t.mem.w32(out, value & 0xFFFFFFFF)
+    return 1
+
+
+def _num_to_string(t, cpu):
+    # NumToString(long, Str255) -> void
+    from ..m68k.glue_utilities import NumToString
+    NumToString(t, _s32(_arg(cpu, 1)), _arg(cpu, 2))
     return 0
+
+
+def _move_to(t, cpu):
+    # MoveTo(h, v): shorts in the low halves of r3/r4.
+    from ..m68k.glue_quickdraw import MoveTo
+    MoveTo(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _line_to(t, cpu):
+    # LineTo(h, v): shorts in the low halves of r3/r4. BSNG draws its
+    # splash badge outline and arc text with several hundred of these.
+    from ..m68k.glue_quickdraw import LineTo
+    LineTo(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _dispose_rgn(t, cpu):
+    from ..m68k.glue_quickdraw import DisposeRgn
+    DisposeRgn(t, _arg(cpu, 1))
+    return 0
+
+
+def _get_cicon(t, cpu):
+    # GetCIcon(iconID) -> CIconHandle (0 if the 'cicn' is missing/bad).
+    # BSNG loads each plugin's cicn 1000 while enumerating the Plugins
+    # folder; with it returning 0 the host bailed out of its launch
+    # handler with memFullErr before ever opening its main window.
+    from ..m68k.glue_icons import GetCIcon
+    return GetCIcon(t, _s16(_arg(cpu, 1)))
+
+
+def _get_fore_color(t, cpu):
+    from ..m68k.glue_color import GetForeColor
+    GetForeColor(t, _arg(cpu, 1))
+    return 0
+
+
+def _get_back_color(t, cpu):
+    from ..m68k.glue_color import GetBackColor
+    GetBackColor(t, _arg(cpu, 1))
+    return 0
+
+
+def _rgb_back_color(t, cpu):
+    from ..m68k.glue_color import RGBBackColor
+    RGBBackColor(t, _arg(cpu, 1))
+    return 0
+
+
+def _hilite_window(t, cpu):
+    # HiliteWindow(window, hilite): boolean in the low half of r4.
+    from ..m68k.glue_windows import HiliteWindow
+    HiliteWindow(t, _arg(cpu, 1), bool(_arg(cpu, 2)))
+    return 0
+
+
+def _rect_rgn(t, cpu):
+    # RectRgn(rgnHandle, rect*): the glue takes the rect pointer.
+    from ..m68k.glue_quickdraw import RectRgn
+    RectRgn(t, _arg(cpu, 1), _arg(cpu, 2))
+    return 0
+
+
+def _sect_rgn(t, cpu):
+    from ..m68k.glue_quickdraw import SectRgn
+    SectRgn(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3))
+    return 0
+
+
+def _get_pen_state(t, cpu):
+    from ..m68k.glue_quickdraw import GetPenState
+    GetPenState(t, _arg(cpu, 1))
+    return 0
+
+
+def _frame_rect(t, cpu):
+    t.tb.FrameRect(_rect(t, cpu, 1))
+    return 0
+
+
+def _get_clip(t, cpu):
+    # GetClip(rgnHandle): the guest passes the region handle itself
+    # (r3 equals the handle its NewRgn just returned).
+    from ..m68k.glue_quickdraw import GetClip
+    GetClip(t, _arg(cpu, 1))
+    return 0
+
+
+def _text_mode(t, cpu):
+    from ..m68k.glue_quickdraw import TextMode
+    TextMode(t, _s16(_arg(cpu, 1)))
+    return 0
+
+
+def _global_to_local(t, cpu):
+    # GlobalToLocal(pt*): the point is in memory, mutated in place.
+    from ..m68k.glue_quickdraw import GlobalToLocal
+    GlobalToLocal(t, _arg(cpu, 1))
+    return 0
+
+
+def _set_clip(t, cpu):
+    from ..m68k.glue_quickdraw import SetClip
+    SetClip(t, _arg(cpu, 1))
+    return 0
+
+
+def _set_pen_state(t, cpu):
+    from ..m68k.glue_quickdraw import SetPenState
+    SetPenState(t, _arg(cpu, 1))
+    return 0
+
+
+def _draw_text(t, cpu):
+    # DrawText(text*, firstChar, charCount)
+    from ..m68k.glue_quickdraw import DrawText
+    DrawText(t, _arg(cpu, 1), _s16(_arg(cpu, 2)), _s16(_arg(cpu, 3)))
+    return 0
+
+
+def _text_width(t, cpu):
+    # TextWidth(text*, firstChar, charCount) -> short width
+    from ..m68k.glue_quickdraw import TextWidth
+    return TextWidth(t, _arg(cpu, 1), _s16(_arg(cpu, 2)),
+                     _s16(_arg(cpu, 3))) & 0xFFFF
+
+
+def _visible_length(t, cpu):
+    # VisibleLength(text*, byteCount) -> short (visible byte count)
+    from ..m68k.glue_script import VisibleLength
+    return VisibleLength(t, _arg(cpu, 1), _s16(_arg(cpu, 2))) & 0xFFFF
+
+
+def _long2fix(t, cpu):
+    # Long2Fix(value) -> Fixed: the long shifted into the integer half.
+    return (_s32(_arg(cpu, 1)) << 16) & 0xFFFFFFFF
+
+
+def _get_sys_direction(t, cpu):
+    # GetSysDirection() -> short: 0 = left-to-right (the only layout
+    # macrt renders).
+    return 0
+
+
+def _seconds_to_date(t, cpu):
+    # SecondsToDate(seconds, DateTimeRec*): 7 shorts, year first.
+    from ..m68k.glue_os import SecondsToDate
+    SecondsToDate(t, _arg(cpu, 1), _arg(cpu, 2))
+    return 0
+
+
+def _close_res_file(t, cpu):
+    # CloseResFile(refNum) -> OSErr
+    try:
+        t.process.resources.CloseResFile(_s16(_arg(cpu, 1)))
+    except Exception:
+        return (-37) & 0xFFFF                # badRefNum-ish; guest moves on
+    return 0
+
+
+def _set_control_value(t, cpu):
+    from ..m68k.glue_controls import SetControlValue
+    SetControlValue(t, _arg(cpu, 1), _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _set_control_minimum(t, cpu):
+    from ..m68k.glue_controls import SetControlMinimum
+    SetControlMinimum(t, _arg(cpu, 1), _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _set_control_maximum(t, cpu):
+    from ..m68k.glue_controls import SetControlMaximum
+    SetControlMaximum(t, _arg(cpu, 1), _s16(_arg(cpu, 2)))
+    return 0
+
+
+def _set_control_action(t, cpu):
+    # SetControlAction(control, actionProc UPP)
+    from ..m68k.glue_controls import SetControlAction
+    SetControlAction(t, _arg(cpu, 1), _arg(cpu, 2))
+    return 0
+
+
+def _offset_rgn(t, cpu):
+    # OffsetRgn(rgn, dh, dv)
+    from ..m68k.glue_quickdraw import OffsetRgn
+    OffsetRgn(t, _arg(cpu, 1), _s16(_arg(cpu, 2)), _s16(_arg(cpu, 3)))
+    return 0
+
+
+def _diff_rgn(t, cpu):
+    from ..m68k.glue_quickdraw import DiffRgn
+    DiffRgn(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3))
+    return 0
+
+
+def _fm_swap_font(t, cpu):
+    # FMSwapFont(FMInput*) -> OSErr
+    from ..m68k.glue_fonts import FMSwapFont
+    return FMSwapFont(t, _arg(cpu, 1)) & 0xFFFF
+
+
+def _te_set_select(t, cpu):
+    # TESetSelect(from, to, te)
+    from ..m68k.glue_textedit import TESetSelect
+    TESetSelect(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)), _arg(cpu, 3))
+    return 0
+
+
+def _te_get_text(t, cpu):
+    # TEGetText(te) -> text handle (BSNG reads each field this way
+    # before handing values to a plugin; returning 0 made it copy
+    # zero bytes into the ParamBlock).
+    from ..m68k.glue_textedit import TEGetText
+    return TEGetText(t, _arg(cpu, 1)) & 0xFFFFFFFF
+
+
+def _te_set_text_ppc(t, cpu):
+    # TESetText(text*, length, te)
+    from ..m68k.glue_textedit import TESetText
+    TESetText(t, _arg(cpu, 1), _s16(_arg(cpu, 2)), _arg(cpu, 3))
+    return 0
+
+
+def _draw_grow_icon(t, cpu):
+    # DrawGrowIcon(window): needs the registered WindowRecord object.
+    rec = t.system.port_at(_arg(cpu, 1) & t.mem.system.addr_mask)
+    if rec is not None and getattr(rec, "definition", None) is not None:
+        t.tb.DrawGrowIcon(rec)
+    return 0
+
+
+def _rel_string(t, cpu):
+    # RelString(s1, s2, caseSensitive, ignoreDiacriticals) -> -1/0/1
+    from ..m68k.glue_os import _fold
+    def pbytes(p):
+        if not p:
+            return b""
+        n = t.mem.r8(p)
+        return t.mem.read(p + 1, n)
+    word = (0x400 if _arg(cpu, 3) else 0) | (0x200 if _arg(cpu, 4) else 0)
+    a = _fold(pbytes(_arg(cpu, 1)), word)
+    b = _fold(pbytes(_arg(cpu, 2)), word)
+    return 0 if a == b else (-1 if a < b else 1)
+
+
+def _inval_rgn(t, cpu):
+    from ..m68k.glue_windows import InvalRgn
+    InvalRgn(t, _arg(cpu, 1))
+    return 0
+
+
+def _show_control(t, cpu):
+    from ..m68k.glue_controls import ShowControl
+    ShowControl(t, _arg(cpu, 1))
+    return 0
+
+
+def _draw_1_control(t, cpu):
+    from ..m68k.glue_controls import Draw1Control
+    Draw1Control(t, _arg(cpu, 1))
+    return 0
+
+
+def _plot_cicon_handle(t, cpu):
+    # PlotCIconHandle(rect*, align, transform, iconHandle) -> OSErr
+    from ..m68k.glue_icons import PlotCIconHandle
+    return PlotCIconHandle(t, _arg(cpu, 1), _s16(_arg(cpu, 2)),
+                           _s16(_arg(cpu, 3)), _arg(cpu, 4)) & 0xFFFF
+
+
+def _trunc_string(t, cpu):
+    # TruncString(availWidth, string*, truncWhere) -> 0/1 (fits/truncated).
+    # BSNG truncates plugin names to the list width (where = smTruncMiddle).
+    from ..m68k.glue_script import TruncString
+    return TruncString(t, _s16(_arg(cpu, 1)), _arg(cpu, 2),
+                       _s16(_arg(cpu, 3))) & 0xFFFF
+
+
+def _lm_get_hilite_mode(t, cpu):
+    from ..toolbox import lowmem
+    return t.mem.r8(lowmem.HiliteMode)
+
+
+def _lm_set_hilite_mode(t, cpu):
+    from ..toolbox import lowmem
+    t.mem.w8(lowmem.HiliteMode, _arg(cpu, 1) & 0xFF)
+    return 0
+
+
+def _paint_rgn(t, cpu):
+    # PaintRgn(rgnHandle): fill with the pen pattern (no glue trap;
+    # goes through the same region painter the shape verbs use).
+    from ..m68k.glue_quickdraw import _port, _rgn
+    port = _port(t)
+    if port is not None:
+        t.tb.qd._paint_region(port, "Paint", _rgn(t, _arg(cpu, 1)), None)
+    return 0
+
+
+def _paint_round_rect(t, cpu):
+    # PaintRoundRect(rect*, ovalWidth, ovalHeight)
+    t.tb.shape("Paint", "RoundRect", _rect(t, cpu, 1),
+               (_s16(_arg(cpu, 2)), _s16(_arg(cpu, 3))))
+    return 0
+
+
+def _set_outline_preferred(t, cpu):
+    from ..m68k.glue_fonts import SetOutlinePreferred
+    SetOutlinePreferred(t, _arg(cpu, 1))
+    return 0
+
+
+def _string_width(t, cpu):
+    # StringWidth(string*) -> short pixel width
+    from ..m68k.glue_quickdraw import StringWidth
+    return StringWidth(t, _arg(cpu, 1)) & 0xFFFF
+
+
+def _get_menu_item_text(t, cpu):
+    # GetMenuItemText(menuHandle, item, text*)
+    from ..m68k.glue_menus import GetMenuItemText
+    GetMenuItemText(t, _arg(cpu, 1), _s16(_arg(cpu, 2)), _arg(cpu, 3))
+    return 0
+
+
+def _te_activate(t, cpu):
+    from ..m68k.glue_textedit import TEActivate
+    TEActivate(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_deactivate(t, cpu):
+    from ..m68k.glue_textedit import TEDeactivate
+    TEDeactivate(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_idle(t, cpu):
+    from ..m68k.glue_textedit import TEIdle
+    TEIdle(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_key(t, cpu):
+    # TEKey(character, te): the character is the low byte of r3.
+    from ..m68k.glue_textedit import TEKey
+    TEKey(t, _arg(cpu, 1) & 0xFF, _arg(cpu, 2))
+    return 0
+
+
+def _te_click(t, cpu):
+    # TEClick(pt packed in r3, extend in r4, te in r5). The glue's
+    # trap entry expects a decoded Point; call its worker directly.
+    from ..m68k.glue_textedit import click
+    click(t, _arg(cpu, 3), _point_value(cpu, 1), bool(_arg(cpu, 2)))
+    return 0
+
+
+def _te_get_point(t, cpu):
+    # TEGetPoint(&pt, offset, te): the guest passes a Point buffer
+    # first (r3), the character offset second, the record third —
+    # written out as two shorts (v, h) at the buffer.
+    from ..m68k.glue_textedit import TEGetPoint
+    packed = TEGetPoint(t, _s16(_arg(cpu, 2)), _arg(cpu, 3)) & 0xFFFFFFFF
+    out = _arg(cpu, 1)
+    if out:
+        t.mem.w16(out, (packed >> 16) & 0xFFFF)
+        t.mem.w16(out + 2, packed & 0xFFFF)
+    return 0
+
+
+def _get_sys_font(t, cpu):
+    # GetSysFont() -> short: font 0 (Chicago, the system font).
+    return 0
+
+
+def _rect_in_rgn(t, cpu):
+    # RectInRgn(rect*, rgn) -> Boolean
+    from ..m68k.glue_quickdraw import RectInRgn
+    return 1 if RectInRgn(t, _arg(cpu, 1), _arg(cpu, 2)) else 0
+
+
+def _set_empty_rgn(t, cpu):
+    from ..m68k.glue_quickdraw import SetEmptyRgn
+    SetEmptyRgn(t, _arg(cpu, 1))
+    return 0
+
+
+def _get_picture(t, cpu):
+    # GetPicture(picID) -> PicHandle: the 'PICT' resource, loaded.
+    return t.tb.GetResource("PICT", _s16(_arg(cpu, 1)))
+
+
+def _get_new_c_window(t, cpu):
+    # GetNewCWindow(windowID, storage, behind) -> CWindowPtr
+    from ..m68k.glue_cport import GetNewCWindow
+    rec = GetNewCWindow(t, _s16(_arg(cpu, 1)), _arg(cpu, 2), _arg(cpu, 3))
+    return _ptr(t, rec)
+
+
+# --- QuickDraw pen/paint, TextEdit styled text, sound, misc (BSNG's PPC
+# host splash and startup call these; each was an unimplemented import
+# returning 0, so the splash text never styled and rectangles never
+# painted).  All delegate to the 68k glue as the other wrappers do.
+
+def _paint_rect(t, cpu):
+    t.tb.PaintRect(_rect(t, cpu, 1))
+    return 0
+
+
+def _invert_rect(t, cpu):
+    t.tb.InvertRect(_rect(t, cpu, 1))
+    return 0
+
+
+def _pen_mode(t, cpu):
+    from ..m68k.glue_quickdraw import PenMode
+    PenMode(t, _s16(_arg(cpu, 1)))
+    return 0
+
+
+def _hide_pen(t, cpu):
+    from ..m68k.glue_quickdraw import HidePen
+    HidePen(t)
+    return 0
+
+
+def _show_pen(t, cpu):
+    from ..m68k.glue_quickdraw import ShowPen
+    ShowPen(t)
+    return 0
+
+
+def _rgb_fore_color(t, cpu):
+    from ..m68k.glue_color import RGBForeColor
+    RGBForeColor(t, _arg(cpu, 1))
+    return 0
+
+
+def _get_f_num(t, cpu):
+    # GetFNum(familyName, fontNum*) -> void
+    from ..m68k.glue_fonts import GetFNum
+    GetFNum(t, _arg(cpu, 1), _arg(cpu, 2))
+    return 0
+
+
+def _get_gworld_device(t, cpu):
+    from ..m68k.glue_gworld import GetGWorldDevice
+    return GetGWorldDevice(t, _arg(cpu, 1))
+
+
+def _get_item_cmd(t, cpu):
+    from ..m68k.glue_menus import GetItemCmd
+    rec = _menu_by_id(t, cpu, 1)
+    if rec is not None:
+        GetItemCmd(t, rec.handle, _s16(_arg(cpu, 2)), _arg(cpu, 3))
+    return 0
+
+
+def _te_style_new(t, cpu):
+    from ..m68k.glue_textedit import TEStyleNew
+    return _with_manual_port(t, lambda: TEStyleNew(t, _arg(cpu, 1), _arg(cpu, 2)))
+
+
+def _te_feature_flag(t, cpu):
+    # TEFeatureFlag(feature, action, teHandle) -> previous setting bit
+    from ..m68k.glue_textedit import TEFeatureFlag
+    return TEFeatureFlag(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)),
+                         _arg(cpu, 3)) & 0xFFFF
+
+
+def _te_dispose(t, cpu):
+    from ..m68k.glue_textedit import TEDispose
+    TEDispose(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_cal_text(t, cpu):
+    from ..m68k.glue_textedit import TECalText
+    TECalText(t, _arg(cpu, 1))
+    return 0
+
+
+def _te_set_alignment(t, cpu):
+    # TESetAlignment(just, te): short in the low half of r3.
+    from ..m68k.glue_textedit import TESetAlignment
+    TESetAlignment(t, _s16(_arg(cpu, 1)), _arg(cpu, 2))
+    return 0
+
+
+def _te_style_insert(t, cpu):
+    # TEStyleInsert(text, length, styleHandle, te)
+    from ..m68k.glue_textedit import TEStyleInsert
+    TEStyleInsert(t, _arg(cpu, 1), _s32(_arg(cpu, 2)), _arg(cpu, 3), _arg(cpu, 4))
+    return 0
+
+
+def _te_get_height(t, cpu):
+    # TEGetHeight(endLine, startLine, te) -> Fixed (long)
+    from ..m68k.glue_textedit import TEGetHeight
+    return TEGetHeight(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)), _arg(cpu, 3)) & 0xFFFFFFFF
+
+
+def _snd_new_channel(t, cpu):
+    # SndNewChannel(channel**, synthType, init, userRoutine UPP) -> OSErr.
+    # A PPC-only run has no 68k Machine (Runner.machine is None), so the
+    # glue's SoundManager registration cannot run; allocate the channel
+    # record the guest expects and report success, silently.
+    if getattr(t, "machine", None) is None:
+        from ..m68k import sound_manager as sm
+        chan_p = _arg(cpu, 1)
+        chan = t.mem.r32(chan_p) & t.mem.system.addr_mask if chan_p else 0
+        if not chan:
+            if not chan_p:
+                return 0
+            chan = t.process.heap.new_ptr(sm.CHANNEL_SIZE, clear=True)
+            if not chan:
+                return (-108) & 0xFFFF         # memFullErr
+            t.mem.w16(chan + sm.QLENGTH, sm.STD_QLENGTH)
+            t.w32(chan_p, chan)
+        t.mem.w32(chan + sm.CALLBACK, _arg(cpu, 4))
+        return 0
+    from ..m68k.glue_sound import SndNewChannel
+    return SndNewChannel(t, _arg(cpu, 1), _s16(_arg(cpu, 2)), _s32(_arg(cpu, 3)),
+                         _arg(cpu, 4)) & 0xFFFF
+
+
+def _snd_play(t, cpu):
+    # SndPlay(channel, soundHandle, async) -> OSErr. Silent on a
+    # PPC-only run (no 68k Machine to play through), as _snd_new_channel.
+    if getattr(t, "machine", None) is None:
+        return 0
+    from ..m68k.glue_sound import SndPlay
+    return SndPlay(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3)) & 0xFFFF
+
+
+def _snd_channel_status(t, cpu):
+    # SndChannelStatus(channel, length, status*) -> OSErr: an SCStatus
+    # (24 bytes, all zero = idle) when we track no channel.
+    if getattr(t, "machine", None) is None:
+        if not _arg(cpu, 1):
+            return (-205) & 0xFFFF             # badChannel
+        status = _arg(cpu, 3)
+        if status:
+            t.mem.write(status, bytes(min(max(_s32(_arg(cpu, 2)), 0), 24)))
+        return 0
+    from ..m68k.glue_sound import SndChannelStatus
+    return SndChannelStatus(t, _arg(cpu, 1), _s32(_arg(cpu, 2)),
+                            _arg(cpu, 3)) & 0xFFFF
+
+
+def _snd_dispose_channel(t, cpu):
+    # SndDisposeChannel(channel**, quietNow) -> OSErr: free the record
+    # _snd_new_channel allocated on a PPC-only run and null the handle.
+    if getattr(t, "machine", None) is None:
+        chan_p = _arg(cpu, 1)
+        if not chan_p:
+            return (-205) & 0xFFFF             # badChannel
+        chan = t.mem.r32(chan_p) & t.mem.system.addr_mask
+        if chan:
+            try:
+                t.process.heap.dispose_ptr(chan)
+            except Exception:
+                pass
+            t.w32(chan_p, 0)
+        return 0
+    from ..m68k.glue_sound import SndDisposeChannel
+    return SndDisposeChannel(t, _arg(cpu, 1), _arg(cpu, 2)) & 0xFFFF
+
+
+def _use_res_file(t, cpu):
+    t.tb.UseResFile(_s16(_arg(cpu, 1)))
+    return 0
+
+
+def _fsp_open_res_file(t, cpu):
+    # FSpOpenResFile(spec*, permission) -> short refNum (-1 on error);
+    # the PPC FSSpec layout is unpacked by _ppc_spec.
+    spec = _arg(cpu, 1)
+    if not spec:
+        return 0xFFFF
+    refnum = t.process.resources.HOpenResFile(
+        *_ppc_spec(t, spec), _s16(_arg(cpu, 2)))
+    return refnum & 0xFFFF
+
+
+def _ae_get_param_desc(t, cpu):
+    # AEGetParamDesc(event, keyword, desiredType, AEDescPtr) -> OSErr.
+    # BSNG's PPC host asks for the direct object of its Open Application
+    # event; unwritten, its descriptor stayed zeroed.
+    from ..m68k.glue_aevents import AEGetParamDesc
+    return AEGetParamDesc(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3),
+                          _arg(cpu, 4)) & 0xFFFF
+
+
+def _ae_get_param_ptr(t, cpu):
+    from ..m68k.glue_aevents import AEGetParamPtr
+    return AEGetParamPtr(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3), _arg(cpu, 4),
+                         _arg(cpu, 5), _s32(_arg(cpu, 6)), _arg(cpu, 7)) & 0xFFFF
 
 
 # STRuntime (FinderMind's framework): minimal native stand-ins.  The
@@ -2111,10 +3273,10 @@ HANDLERS = {
     "ClearMenuBar": lambda t, c: (t.tb.ClearMenuBar(), 0)[1],
     "HiliteMenu": lambda t, c: (t.tb.HiliteMenu(_s16(_arg(c, 1))), 0)[1],
     "DeleteMenu": lambda t, c: (t.tb.DeleteMenu(_s16(_arg(c, 1))), 0)[1],
-    "EnableItem": lambda t, c: (t.tb.EnableItem(_menu_by_id(t, c), _s16(_arg(c, 2))), 0)[1],
-    "DisableItem": lambda t, c: (t.tb.DisableItem(_menu_by_id(t, c), _s16(_arg(c, 2))), 0)[1],
-    "CheckItem": lambda t, c: (t.tb.CheckItem(_menu_by_id(t, c), _s16(_arg(c, 2)), bool(_arg(c, 3) & 0xFF)), 0)[1],
-    "SetItemMark": lambda t, c: (t.tb.SetItemMark(_menu_by_id(t, c), _s16(_arg(c, 2)), chr(_arg(c, 3) & 0xFF)), 0)[1],
+    "EnableItem": lambda t, c: _menu_item_flag(t, c, True),
+    "DisableItem": lambda t, c: _menu_item_flag(t, c, False),
+    "CheckItem": lambda t, c: _menu_item_checked(t, c),
+    "SetItemMark": lambda t, c: _menu_item_mark(t, c),
     # Memory manager
     "NewHandle": _new_handle, "NewPtr": _new_ptr,
     "DisposeHandle": _dispose_handle, "DisposePtr": _dispose_ptr,
@@ -2166,7 +3328,7 @@ HANDLERS = {
     "PBHGetFInfoSync": lambda t, c: _pb_get_finfo(t, c, True),
     "PBGetVInfoSync": lambda t, c: _pb_get_vinfo(t, c, False),
     "PBHGetVInfoSync": lambda t, c: _pb_get_vinfo(t, c, True),
-    "GetVol": _get_vol, "GetVRefNum": _get_vref_num,
+    "GetVol": _get_vol, "HGetVol": _h_get_vol, "GetVRefNum": _get_vref_num,
     "LMGetMBarHeight": _lm_get_mbar_height, "LMGetSysMap": _lm_get_sys_map,
     "LMGetTopMap": _lm_get_top_map, "LMGetCurMap": _lm_get_cur_map,
     "SetRect": _set_rect, "InsetRect": _inset_rect, "BlockMove": _block_move,
@@ -2207,6 +3369,54 @@ HANDLERS = {
     "CopyPixMap": _copy_pixmap, "GetCTable": _get_ctable,
     "CopyBits": _copy_bits, "Microseconds": _microseconds,
     "Random": _random,
+    "GetNewCWindow": _get_new_c_window, "GetPicture": _get_picture,
+    "StringToNum": _string_to_num, "NumToString": _num_to_string,
+    "PutScrap": _put_scrap, "ZeroScrap": _zero_scrap, "MoveTo": _move_to,
+    "LineTo": _line_to, "DisposeRgn": _dispose_rgn, "GetCIcon": _get_cicon,
+    "GetForeColor": _get_fore_color, "GetBackColor": _get_back_color,
+    "RGBBackColor": _rgb_back_color, "HiliteWindow": _hilite_window,
+    "RectRgn": _rect_rgn, "SectRgn": _sect_rgn, "GetPenState": _get_pen_state,
+    "FrameRect": _frame_rect, "GetClip": _get_clip,
+    "RectInRgn": _rect_in_rgn, "SetEmptyRgn": _set_empty_rgn,
+    "TextMode": _text_mode, "GlobalToLocal": _global_to_local,
+    "SetClip": _set_clip, "SetPenState": _set_pen_state,
+    "DrawText": _draw_text, "TextWidth": _text_width,
+    "VisibleLength": _visible_length, "Long2Fix": _long2fix,
+    "GetSysDirection": _get_sys_direction, "SecondsToDate": _seconds_to_date,
+    "CloseResFile": _close_res_file,
+    "SetControlValue": _set_control_value,
+    "SetControlMinimum": _set_control_minimum,
+    "SetControlMaximum": _set_control_maximum,
+    "SetControlAction": _set_control_action,
+    "OffsetRgn": _offset_rgn, "DiffRgn": _diff_rgn,
+    "FMSwapFont": _fm_swap_font, "TESetSelect": _te_set_select,
+    "TESetText": _te_set_text_ppc, "DrawGrowIcon": _draw_grow_icon,
+    "RelString": _rel_string,
+    "InvalRgn": _inval_rgn, "ShowControl": _show_control,
+    "Draw1Control": _draw_1_control, "PlotCIconHandle": _plot_cicon_handle,
+    "TruncString": _trunc_string, "LMGetHiliteMode": _lm_get_hilite_mode,
+    "LMSetHiliteMode": _lm_set_hilite_mode, "PaintRgn": _paint_rgn,
+    "PaintRoundRect": _paint_round_rect,
+    "SetOutlinePreferred": _set_outline_preferred,
+    "StringWidth": _string_width, "GetMenuItemText": _get_menu_item_text,
+    "TEActivate": _te_activate, "TEDeactivate": _te_deactivate,
+    "TEIdle": _te_idle, "TEKey": _te_key, "TEClick": _te_click,
+    "TEGetPoint": _te_get_point, "GetSysFont": _get_sys_font,
+    "TEGetText": _te_get_text,
+    "SetGrowZone": _set_grow_zone,
+    "PaintRect": _paint_rect, "InvertRect": _invert_rect,
+    "PenMode": _pen_mode, "HidePen": _hide_pen, "ShowPen": _show_pen,
+    "RGBForeColor": _rgb_fore_color, "GetFNum": _get_f_num,
+    "GetGWorldDevice": _get_gworld_device, "GetItemCmd": _get_item_cmd,
+    "TEStyleNew": _te_style_new, "TEDispose": _te_dispose,
+    "TEFeatureFlag": _te_feature_flag,
+    "TECalText": _te_cal_text, "TESetAlignment": _te_set_alignment,
+    "TEStyleInsert": _te_style_insert, "TEGetHeight": _te_get_height,
+    "SndNewChannel": _snd_new_channel, "SndPlay": _snd_play,
+    "SndChannelStatus": _snd_channel_status,
+    "SndDisposeChannel": _snd_dispose_channel, "UseResFile": _use_res_file,
+    "FSpOpenResFile": _fsp_open_res_file,
+    "AEGetParamDesc": _ae_get_param_desc, "AEGetParamPtr": _ae_get_param_ptr,
     "NewGWorld": _new_gworld, "DisposeGWorld": _dispose_gworld,
     "OpenDriver": _open_driver,
     "CustomGetFile": _custom_get_file,
@@ -2263,7 +3473,7 @@ HANDLERS = {
     "SetDialogItemText": _set_dialog_item_text, "GetIcon": _get_icon,
     "FrameRoundRect": _frame_round_rect, "PenSize": _pen_size,
     "PenNormal": _pen_normal, "AEInteractWithUser": _no_op,
-    "TECustomHook": _no_op, "CallUniversalProc": _no_op,
+    "TECustomHook": _no_op, "CallUniversalProc": _call_universal_proc,
     "PrOpen": _no_op, "PrClose": _no_op, "PrintDefault": _no_op,
     "CurResFile": _cur_res_file, "ParamText": _param_text,
     "LMGetCurDirStore": _lm_get_cur_dir_store,
@@ -2275,7 +3485,11 @@ HANDLERS = {
     "Alert": _alert, "NoteAlert": _note_alert, "GetOSEvent": _get_os_event,
     "NewRoutineDescriptor": _new_routine_descriptor,
     "DisposeRoutineDescriptor": _no_op,
-    "AEInstallEventHandler": _no_op,
+    "AEInstallEventHandler": _ae_install_event_handler,
+    "AERemoveEventHandler": _ae_remove_event_handler,
+    "AEProcessAppleEvent": _ae_process_apple_event,
+    "AEPutDesc": _ae_put_desc, "AEPutParamDesc": _ae_put_param_desc,
+    "AECountItems": _ae_count_items,
     "NavServicesCanRun": _no_op, "OpenDefaultComponent": _no_op,
     # STRuntime framework (minimal stand-ins; see note above)
     "RuntimeInit": _no_op, "RuntimeRun": _no_op,
@@ -2300,7 +3514,8 @@ def dispatch_import(t, cpu, info: ImportInfo) -> int | None:
         return None
     if _trace_enabled():
         regs = " ".join(f"r{n}={cpu.r(n):#x}" for n in range(3, 11))
-        print(f"PPCIMPORT {info.library}:{info.name} {regs}", flush=True)
+        print(f"PPCIMPORT {info.library}:{info.name} {regs} lr={cpu.lr:#x}",
+              flush=True)
     handler = HANDLERS.get(info.name)
     if handler is None:
         seen = getattr(t.process, "ppc_import_seen", None)

@@ -34,13 +34,14 @@ loading API:
     # Parse with lazy loading support
     catalog = parse_dtc_lazy(open('big.dtc', 'rb').read())
     
-    # Access items lazily
+    # Access items lazily: each index is one record (disk, folder or
+    # file, in file order), parsed on demand and cached.
     for i in range(len(catalog)):
         item = catalog[i]
-        if item.is_lazy:
-            # Archive contents loaded on-demand
-            contents = item._loaded_contents
-            # Process the archive contents
+        print(item.kind, item.name)
+
+    # Archive-named file records a caller might expand on demand:
+    candidates = catalog.get_lazy_items()
 
 See disktracker/README.md for the full tour.
 """

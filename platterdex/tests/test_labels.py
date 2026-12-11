@@ -88,6 +88,32 @@ def test_assignment_is_in_memory_only(document, tmp_path):
     assert len(document.label_nodes()) == 3
 
 
+def test_copy_counts_are_applied_to_a_sheet(document, tmp_path, monkeypatch):
+    """The sheet the user exports carries one label per assigned
+    copy: label_nodes() repeats the disk, and SheetDialog lays out
+    every entry it is handed (the README once said copy counts were
+    not yet applied to a sheet)."""
+    import json
+
+    from PyQt6.QtWidgets import QFileDialog
+
+    from platterdex.ui.sheet_dialog import SheetDialog
+
+    disk = document.roots[0]
+    document.assign_label(disk, "Floppy", copies=3)
+    dialog = SheetDialog(document.label_nodes(),
+                         TemplateStore(tmp_path / "templates"))
+    assert len(dialog.disks) == 3
+
+    out = tmp_path / "labels.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(out), "")))
+    dialog.export_json()
+    exported = json.loads(out.read_text(encoding="utf-8"))
+    assert [d["name"] for d in exported["disks"]] == ["Label Disk"] * 3
+    dialog.close()
+
+
 def test_sheet_layout_json_and_cells(tmp_path):
     from platterdex.labels.sheet import SheetLayout
 

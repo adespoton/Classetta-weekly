@@ -133,8 +133,8 @@ w.findChild(QAction, "print_action").trigger()
 | `show_label_list_action` | Show Label List | Toggles label list visibility |
 | `select_unlabeled_action` | Select Unlabeled | Selects items without Finder labels |
 | `select_obsolete_action` | Select Obsolete | Selects items with Finder labels |
-| `start_printing_from_action` | Start Printing From… | Placeholder for print-from-position |
-| `tweak_position_action` | Tweak Position… | Placeholder for print-offset tweaking |
+| `start_printing_from_action` | Start Printing From… | Sets the first sheet cell the next label print starts on |
+| `tweak_position_action` | Tweak Position… | Sets the millimetre nudge for the next label print |
 
 ### Host integration
 

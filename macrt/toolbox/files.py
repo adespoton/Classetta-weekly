@@ -382,9 +382,16 @@ class Volume:
         """Put a node the store found, or that's just been made, in parent."""
         node.volume = self
         node.parent = parent
-        if not node.cnid:
+        if not node.cnid or (node.cnid in self.nodes
+                             and self.nodes[node.cnid] is not node):
+            # No ID of its own, or one already taken on this volume (a
+            # hard link seen twice): take the next free one.
             node.cnid = self.next_cnid
             self.next_cnid += 1
+        elif node.cnid >= self.next_cnid:
+            # A preserved on-disk ID: fresh IDs must never collide with
+            # the ones the disk already handed out.
+            self.next_cnid = node.cnid + 1
         self.nodes[node.cnid] = node
         parent._children[name_key(node.name)] = node
         parent._sorted = None
@@ -547,6 +554,11 @@ class ImageStore(Store):
                 else:
                     node = Dir(name)
                 node.crdate, node.mddate, node.bkdate = item.crdate, item.mddate, item.bkdate
+                # Keep the catalog ID the disk gave it (machfs readers set
+                # cnid; ones with none leave 0 for a fresh one): software
+                # compares its own file ID against a baked-in value, and
+                # renumbering every file broke HAND-Off II's installer.
+                node.cnid = getattr(item, "cnid", 0) or 0
                 vol.add(d, node)
                 if isinstance(node, Dir):
                     walk(item, node)
@@ -1145,6 +1157,15 @@ class FileSystem:
             for vol in self.volumes + self.offline:
                 if vol.store.source is source or (isinstance(source, Path) and
                                                   vol.store.source == source):
+                    return vol
+                # The same image parsed twice is the same volume: the
+                # boot image (mounted by path) and the disk it arrived
+                # as (parsed again by open_disks) must not become two
+                # diverging trees -- writes through one would be lost
+                # to --dump-volume, which serialises the boot tree.
+                mine = getattr(source, "source_path", None)
+                if mine is not None and mine == getattr(vol.store.source,
+                                                        "source_path", None):
                     return vol
             return self.mount(*make())
 

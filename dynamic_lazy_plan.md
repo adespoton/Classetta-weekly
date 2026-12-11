@@ -1,5 +1,15 @@
 # Implementation Plan: Dynamic Lazy-Loading & Volume Eviction
 
+Status: implemented as far as `macrt/macfile.py` goes — the 512 MB
+`MEMORY_GUARD` with LRU accounting (`_cache_volume`/`_evict_volume`,
+reloading a volume replaces its entry rather than double-counting)
+and mmap-backed loading for images over `MAPPED` (16 MB) in
+`_image`.  Eviction drops the guard's accounting entry; the volumes
+themselves are owned by their callers (the File Manager's mounts),
+so there is no separate conversion of a live volume to a stream.
+Kept for history; the benchmark/review items were never turned
+into tests.
+
 ## Objective
 Implement a memory guard and LRU volume cache with dynamic fallback from in-memory loading to lazy streaming/mmap loading when memory limits are reached.
 

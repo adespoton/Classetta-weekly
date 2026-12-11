@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 
 pytest.importorskip("PyQt6")
 
@@ -116,3 +116,31 @@ def test_batch_dialog_scans_new_mount_and_ejects(tmp_path, monkeypatch):
     dialog.close()
     window.close()
     parent.close()
+
+
+def test_a_failed_eject_is_retried_once(monkeypatch):
+    """A failed eject is retried once after a delay, then given up
+    on: docs/platterdex-plan §10.1 once recorded it as logged-but-
+    never-retried."""
+    dialog = BatchScanDialog(None)
+    monkeypatch.setattr(QTimer, "singleShot",
+                        staticmethod(lambda _ms, fn: fn()))
+
+    attempts = []
+
+    def flaky(device):
+        attempts.append(device)
+        return len(attempts) > 1                 # fail, then succeed
+
+    monkeypatch.setattr(bd, "_eject", flaky)
+    dialog._maybe_eject("/dev/sdb1", attempt=1)
+    assert attempts == ["/dev/sdb1", "/dev/sdb1"]
+    assert dialog._status.text() == "Eject /dev/sdb1: done"
+
+    attempts.clear()
+    monkeypatch.setattr(bd, "_eject", lambda device: attempts.append(device)
+                        or False)
+    dialog._maybe_eject("/dev/sdb1", attempt=1)
+    assert attempts == ["/dev/sdb1", "/dev/sdb1"]  # one retry, no loop
+    assert dialog._status.text() == "Eject /dev/sdb1: failed after retry"
+    dialog.close()

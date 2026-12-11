@@ -88,7 +88,7 @@ themselves are third-party and are not committed here.
   when the `cfrg` names no usable fragment. RoF Shapes Patcher now
   loads and quits cleanly.
 
-- [ ] **SK8 1.2 PPC entry descriptors point 2 bytes past their
+- [x] **SK8 1.2 PPC entry descriptors point 2 bytes past their
   stubs.** Both the main and init descriptors in SK8 1.2 PPC's data
   section name code addresses ≡2 (mod 4) whose 4-aligned starts
   disassemble as clean Metrowerks descriptor stubs
@@ -98,7 +98,14 @@ themselves are third-party and are not committed here.
   import fires. Either SK8's PEF writer emitted descriptors 2 bytes
   late (and real CFM tolerated it somehow) or its section data sits
   2 bytes from where its container offsets say. Sample: SK8 1.2 PPC
-  (MacAddict_016).
+  (MacAddict_016). Fixed in `PefLoader.load`: an entry address
+  ≡2 (mod 4) snaps back 2 when the Metrowerks stub pattern
+  (`_is_descriptor_stub`) sits at entry−2, and an odd TOC word aligns
+  down when that lands on the TOC base or a section address — both
+  pattern-guarded, so well-formed PEFs are untouched. Synthetic
+  tests in `tests/test_pef.py`; the SK8 sample itself was not
+  available to retest. macrt does not enter init descriptors at all,
+  so the snap applies to the main entry.
 
 - [x] **PPC `Alert`/`NoteAlert`/`GetOSEvent`/`PtrAndHand` were
   unimplemented (returned 0).** WormFood 1.3, Space Debris v1.4 (FAT)
@@ -163,6 +170,16 @@ themselves are third-party and are not committed here.
   returning `fnfErr` makes it branch through the unwritten symbol
   instead (PC 4). Either way it cannot initialise without the
   fragment's own global. Sample: RealPlayer G2 (MacAddict_037).
+  Mitigated in `_find_symbol`: a `__`-prefixed name with no handler
+  now resolves to synthesized storage (`_dynamic_data_symbol_addr`):
+  a 4096-byte heap block, cached per name, whose every word holds one
+  generic routine descriptor whose by-name dispatch returns 0 — so
+  method fields at +0x10/+0x74 call clean no-ops instead of branching
+  through null, and plain reads/writes land in guest RAM. It is not
+  the fragment's own global (its real contents are not invented), so
+  RealPlayer still cannot initialise its SLMGlobal semantics; the
+  RealPlayer sample was not available to retest. Tests in
+  `tests/test_ppc_imports.py`.
 
 ## Task list
 
@@ -384,6 +401,15 @@ Robustness improvements identified by comparing macrt with ROMAW
     proceed past it).
   - FinderMind Controller: quits cleanly via STRuntime stand-ins
     (minimal framework fragments; no real window).
+  - BSNG 2.6 CPPC plugins (Adobe SNC 1.2 PPC, GifDANCER 1.x): the host
+    passes `*CPPC_handle` (32-byte `$AAFE0700` header + PEF at +32) as
+    the UPP to `CallUniversalProc`; `_load_cppc_fragment` loads and
+    relocates the plugin PEF with its own import space (stubs carry the
+    plugin TOC), cached per buffer. Init/ItemHit/Cleanup/CalcHit all
+    execute; GifDANCER CalcHit on an empty Personal Code correctly
+    returns -100001 with its alert. Remaining gap is host-side: typed
+    TE fields and the coordinate Calculate click (hit-test/local
+    conversion), pre-existing and unrelated to plugin loading.
   Stack: `StackSpace` = bytes below SP down to ApplLimit; stack is the
   partition stack area (ApplLimit..CurStackBase), not room in the PEF
   block (`+16` only). `TickCount` for PPC-only runs uses the host tick
@@ -393,22 +419,42 @@ Robustness improvements identified by comparing macrt with ROMAW
   `macrt/ppc/imports.py` and `macrt/process.py` are gated behind
   `MACRT_PPC_TRACE`.
 
-- [ ] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
+- [x] **Survey `one` does not pick up an AppleDouble `._` sidecar.**
   Given the data-fork file plus its `._` resource-fork sidecar, the
   app fails with segment loader error 15 (`CODE 1 isn't in the
   application`); the same app as a hand-built MacBinary launches.
   Sample: Adventure Creator 2.0 extracted as
   `Adventure Creator 2.0` + `._Adventure Creator 2.0`
-  (from `Adventure_Creator_2.0.sit`).
+  (from `Adventure_Creator_2.0.sit`). Root cause: some writers
+  (unar's) put a data-fork entry in the AppleDouble header whose
+  span runs past the sidecar's end — that entry describes the file
+  beside it, not bytes in the sidecar, but `_parse_apple_single`
+  rejected the whole sidecar as cut short, leaving an empty
+  resource fork. All three AppleDouble readers
+  (`_parse_apple_single`, `_side_fork`, `_peek_apple`) now skip an
+  out-of-range AS_DATA entry in an AppleDouble header instead.
+  Regression test in `tests/test_files.py`
+  (`test_apple_double_with_a_data_entry_past_its_end_keeps_its_resource_fork`);
+  the Adventure Creator sample was not available to retest.
 
-- [ ] **BSNG host mouse clicks on Random/Calculate do not dispatch**
+- [x] **BSNG host mouse clicks on Random/Calculate do not dispatch**
   under survey. Keyboard activation (`K Return` for Calculate)
   works; the Random button has no proven GUI trigger, so plugin
   random generation is only exercised host-side.
   Sample: BSNG 2.6 with a `SNpl`/`BSNG` plugin loaded (e.g. the
-  PowerLisp plugin, code `PARIS`).
+  PowerLisp plugin, code `PARIS`). Root cause in survey's `@`
+  dialog-item click: the item rect is dialog-local, but it was
+  clicked as if Mac-global, landing the click the dialog's origin
+  away from the button (Return worked because it is the default
+  button, needing no position). `_click_dialog_item` now converts
+  the rect center with the dialog record's `local_to_global` and
+  passes Mac-global coordinates to `press` (which converts to host
+  coordinates itself — the old code converted twice), and skips
+  hidden items. Regression test in `tests/test_survey.py`
+  (`test_clicking_a_dialog_item_clicks_its_global_place`); the BSNG
+  sample was not available to retest.
 
-- [ ] **On-disk catalog IDs are not preserved when a volume loads.**
+- [x] **On-disk catalog IDs are not preserved when a volume loads.**
   `Volume.add` assigns fresh sequential cnids from `FIRST_CNID` (16)
   to any node with `cnid == 0`, and the machfs `OnDisk` objects macrt
   adopts carry no cnid, so every file's real catalog ID is lost.
@@ -422,4 +468,30 @@ Robustness improvements identified by comparing macrt with ROMAW
   installer must run from the original diskette." even when run
   from the original image seeded into a boot volume. Preserving
   on-disk cnids (machfs would need to surface them) would make the
-  check pass unmodified.
+  check pass unmodified. Fixed: `_read_hfs` and `read_hfsplus` now
+  store the catalog ID on the machfs node (`node.cnid`),
+  `ImageStore.mount` propagates it, and `Volume.add` keeps a
+  preserved ID (advancing `next_cnid` past it so fresh IDs never
+  collide; a taken ID — a hard link seen twice — still gets a fresh
+  one). Tests in `tests/test_file_system.py`, including an HFS+
+  file carrying the baked-in `$2231`.
+
+- [x] **`--dump-volume` after a `--boot-image` run dumps the boot
+  mount, not the mount the app ran on.** Survey with `--app` +
+  `--boot-image` runs the app against one mount of the image, but
+  `write_volume(d.system.files.boot, ...)` serialises the separate
+  boot mount's tree. Verified by node identity: the Resource
+  Manager's `_update` wrote the patched fork (265097 B) to File node
+  A during the run, while dump walked node B (pristine, 264761 B)
+  and the dumped image still showed the unpatched bytes. In-guest
+  close+reopen read-back confirmed the patch persisted in the app's
+  mount. Sample: CourseBuilderPatcher patching Course Builder Demo
+  on a seeded boot volume (psng survey run). Dump should target the
+  volume the launched app actually ran from. Fixed by mounting the
+  image once: `load_volume` tags each volume with its resolved host
+  path (`source_path`, also set by `_volume_or_file` when it was
+  handed bytes), and `mount_folder` dedupes by that path — the boot
+  image named again as a disk returns the boot volume itself, so
+  the app's writes and `--dump-volume` walk one tree. Test in
+  `tests/test_file_system.py`
+  (`test_the_boot_image_named_as_a_disk_is_one_volume_not_two`).

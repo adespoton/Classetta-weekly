@@ -17,7 +17,9 @@ from typing import Optional, List, Dict, Iterator, Union, Any
 from dataclasses import dataclass, field
 import struct
 
-from .disktracker import Item, Disk, HEADER_SIZE, ITEM_FRONT, _decode_mac_roman, _find_first_item
+from .disktracker import (Item, Disk, HEADER_SIZE, ITEM_FRONT,
+                          _decode_mac_roman, _parse_item_at, scan_records)
+from .disktracker import parse_dtc as _parse_dtc_eager
 from .index import build_dtc
 from .writer import write_dtc
 
@@ -212,78 +214,52 @@ class LazyDtcCatalog:
         self._should_use_lazy = self._size > LAZY_THRESHOLD
     
     def _build_offset_index(self, data: bytes):
-        """Build index of item offsets in the catalog."""
-        off = HEADER_SIZE
-        while off < len(data) - 0x20:
-            count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
-            if count > 1_000_000:
-                break
-            nlen = data[off + 0x52]
-            if off + 0x52 + 1 + nlen > len(data):
-                break
-            after = off + 0x52 + 1 + nlen
-            # Suffix length varies; locate the first item the same way
-            # parse_dtc does.  Fall back to the historical 308-byte
-            # assumption when the scan finds nothing (damaged catalog)
-            # rather than crash.
-            first_item = _find_first_item(data, after) if count > 0 else None
-            if first_item is None:
-                first_item = after + 308
-            disk_record = Item(kind='disk', name=_decode_mac_roman(data[off + 0x53:off + 0x53 + nlen]),
-                               offset=off, items=count,
-                               created=struct.unpack('>I', data[off + 6:off + 10])[0],
-                               modified=struct.unpack('>I', data[off + 10:off + 14])[0],
-                               suffix=data[after:first_item])
-            self._item_offsets.append(off)
-            off = first_item
-            
-            # Track archive items for lazy loading
-            for _ in range(count):
-                if off + 40 > len(data):
-                    break
-                lb = off + ITEM_FRONT
-                ln = data[lb]
-                if lb + 1 + ln > len(data):
-                    break
-                typ = data[lb - 38:lb - 34]
-                is_folder = (typ[2:] == b'\xff\xff')
-                tail_len = 5 if is_folder else 1
-                if lb + 1 + ln + tail_len > len(data):
-                    break
-                name = _decode_mac_roman(data[lb + 1:lb + 1 + ln])
-                # Check if this is an archive (e.g., .iso, .dmg, .img, .hfs)
-                if self._is_archive_item(name, typ):
-                    # Mark this item as lazy
-                    pass  # Implementation detail
-                off = lb + 1 + ln + tail_len
+        """Build the offset index: one entry per record, disks and
+        items alike, in file order.  This used to hold only disk
+        offsets, so ``len``/``load_all``/``load_item`` never saw a
+        file or folder record at all.
+
+        The v2 walk is ``scan_records`` (the same cheap, Item-free
+        index Platterdex opens catalogs with): it already handles the
+        variable disk-record suffix, long names, and empty disks.
+        Formats it does not cover (v1, legacy 2.0) fall back to the
+        eager parser's offsets — those catalogs are parsed whole
+        once, then served from that list, still one record at a time
+        to callers."""
+        self._records = scan_records(data)
+        self._kinds: List[str] = []
+        self._names: List[str] = []
+        self._ends: List[int] = []
+        self._eager_items = None
+        if self._records:
+            self._item_offsets = [r.offset for r in self._records]
+            self._kinds = [r.kind for r in self._records]
+            self._names = [r.name for r in self._records]
+            self._ends = [r.end for r in self._records]
+        else:
+            try:
+                eager = _parse_dtc_eager(data)
+            except Exception:
+                eager = []
+            if eager:
+                self._eager_items = dict(enumerate(eager))
+                self._item_offsets = [i.offset for i in eager]
+                self._kinds = [i.kind for i in eager]
+                self._names = [i.name for i in eager]
+                self._ends = [i.end for i in eager]
+        self._lazy_indices = [
+            i for i, (kind, name) in enumerate(zip(self._kinds, self._names))
+            if kind == 'file' and self._is_archive_item(name)]
     
-    def _is_archive_item(self, name: str, typ: bytes) -> bool:
-        """Determine if an item represents an archive that can be lazily loaded.
-        
-        Args:
-            name: Item name
-            typ: Item type bytes
-            
-        Returns:
-            True if this item should be loaded lazily
-        """
-        # Archive extensions and type signatures
-        archive_extensions = ('.iso', '.img', '.dmg', '.hfs', '.hdd', '.sparseimage')
-        archive_types = {
-            b'\x00\x00\xff\xff',  # Folder (directories can contain archives)
-            b'TEXT', b'????', b'FNDR',  # Common file types
-        }
-        
-        # Check file extension
+    def _is_archive_item(self, name: str, typ: bytes = b'') -> bool:
+        """True if this item's name looks like a disk image/archive a
+        caller might want to expand on demand.  The name suffix is the
+        only signal: Mac type codes do not identify archives (TEXT,
+        ???? and FNDR are ordinary files), so the old type check
+        matched nearly every record in a catalog."""
         lower_name = name.lower()
-        if any(ext in lower_name for ext in archive_extensions):
-            return True
-            
-        # Check if this is a known archive type
-        if typ in archive_types:
-            return True
-            
-        return False
+        return any(lower_name.endswith(ext) for ext in
+                   ('.iso', '.img', '.dmg', '.hfs', '.hdd', '.sparseimage'))
     
     def _estimate_size(self) -> int:
         """Estimate total catalog size in items."""
@@ -291,44 +267,51 @@ class LazyDtcCatalog:
         return len(self._item_offsets)
     
     def load_item(self, index: int) -> Item:
-        """Load an item by index, handling lazy loading if needed."""
-        if index in self._cache:
-            return self._cache[index]
-        
-        if index >= len(self._item_offsets):
-            raise IndexError(f"Item index {index} out of range (size: {len(self._item_offsets)})")
-        
-        off = self._item_offsets[index]
+        """Parse and return the record at ``index`` (disks and items
+        alike, in file order), caching it.  Negative indices count
+        from the end, as usual."""
+        size = len(self._item_offsets)
+        wanted = index + size if index < 0 else index
+        if not 0 <= wanted < size:
+            raise IndexError(
+                f"Item index {index} out of range (size: {size})")
+        if wanted in self._cache:
+            return self._cache[wanted]
+
+        if self._eager_items is not None:
+            item = self._eager_items[wanted]
+            self._cache[wanted] = item
+            return item
+
         data = self._header_data
-        
-        # Parse the item based on its position
-        # This is a simplified version - real implementation would need to handle
-        # disk records, file records, folder records, etc.
-        if index == 0:  # First item is always the disk record
+        off = self._item_offsets[wanted]
+        if self._kinds[wanted] == 'disk':
+            # The indexed end is where the disk record stops: the
+            # first item, the next disk record (an empty disk), or
+            # the end of the data (a damaged catalog whose items no
+            # longer parse) — the same suffix the eager parser keeps.
             count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
             nlen = data[off + 0x52]
             name = _decode_mac_roman(data[off + 0x53:off + 0x53 + nlen])
-            after = off + 0x52 + 1 + nlen
-            # Same variable-suffix handling as the offset walk and
-            # parse_dtc; fall back to 308 bytes if the scan fails.
-            first_item = _find_first_item(data, after) if count > 0 else None
-            if first_item is None:
-                first_item = after + 308
+            after = off + 0x53 + nlen
+            end = self._ends[wanted]
             item = Item(kind='disk', name=name, offset=off, items=count,
-                       created=struct.unpack('>I', data[off + 6:off + 10])[0],
-                       modified=struct.unpack('>I', data[off + 10:off + 14])[0],
-                       suffix=data[after:first_item])
-            self._cache[index] = item
-            return item
-        
-        # For non-disk items, we need to track through the catalog
-        # This is simplified - real implementation would need proper parsing
-        # For now, just return a placeholder
-        item = Item(kind='file', name=f'Item_{index}', offset=off)
-        self._cache[index] = item
+                        created=struct.unpack('>I', data[off + 6:off + 10])[0],
+                        modified=struct.unpack('>I', data[off + 10:off + 14])[0],
+                        suffix=data[after:end], front=data[off:after],
+                        raw=data[off:end], end=end)
+        else:
+            parsed = _parse_item_at(data, off)
+            if parsed is None:
+                raise ValueError(f"record at offset {off} no longer parses")
+            item, _ = parsed
+        self._cache[wanted] = item
         return item
-    
-    def __getitem__(self, index: int) -> Item:
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self.load_item(i)
+                    for i in range(*index.indices(len(self)))]
         return self.load_item(index)
     
     def __iter__(self) -> Iterator[Item]:
@@ -339,13 +322,12 @@ class LazyDtcCatalog:
         return self._size
     
     def get_lazy_items(self) -> List[Item]:
-        """Return all items that are marked as lazy."""
-        lazy_items = []
-        for i in range(self._size):
-            item = self._cache.get(i)
-            if item and getattr(item, 'is_lazy', False):
-                lazy_items.append(item)
-        return lazy_items
+        """Return the catalog's archive-named file records (the ones
+        a caller might expand on demand), parsed.  Catalog records
+        themselves carry no host archive path to load contents from;
+        ``load_archive_contents`` is for ``LazyItem`` values built
+        with one."""
+        return [self.load_item(i) for i in self._lazy_indices]
     
     def load_all(self) -> List[Item]:
         """Load all items eagerly (backwards compatibility)."""
@@ -388,9 +370,13 @@ class LazyDtcCatalog:
         Returns:
             The refreshed item with updated contents
         """
-        # Clear cache and reload
-        if hasattr(item, 'archive_path'):
-            item._loaded_contents = ArchiveLoader.load(
+        # Clear and reload, when the item knows a host archive to
+        # read (a LazyItem); catalog records have no such path and
+        # are returned unchanged.  The field is ``loaded_contents``
+        # (this used to write a ``_loaded_contents`` attribute no
+        # reader ever looked at).
+        if getattr(item, 'archive_path', None) and hasattr(item, 'loaded_contents'):
+            item.loaded_contents = ArchiveLoader.load(
                 item.archive_path,
                 getattr(item, 'archive_offset', 0),
                 getattr(item, 'archive_format', None)
@@ -411,9 +397,10 @@ def parse_dtc_lazy(data: bytes) -> LazyDtcCatalog:
 
 # Backwards compatibility layer
 def parse_dtc(data: bytes) -> List[Item]:
-    """Parse a DTC catalog (eager loading for backwards compatibility)."""
-    catalog = LazyDtcCatalog(data)
-    return catalog.load_all()
+    """Parse a DTC catalog (eager loading for backwards compatibility):
+    the real eager parser, item records included.  LazyDtcCatalog's
+    load_all only ever held disk records, so it cannot stand in here."""
+    return _parse_dtc_eager(data)
 
 # Export public API
 __all__ = [

@@ -971,6 +971,12 @@ class Runner:
         # values, so both views agree.
         self.process.world.switch_in()
         try:
+            # System 7 opens an AE-aware app with an Open Application (or
+            # Documents) event, as the 68k _start posts; without it a PPC
+            # app that waits for its 'oapp' handler -- BSNG's PPC host
+            # installs one and then only polls events -- never opens its
+            # window.
+            glue_aevents.launched(self, self._documents())
             while True:
                 event = cpu.run(0xFFFFFFFF)
                 if event.kind == "trap":
@@ -1490,14 +1496,27 @@ class Runner:
         as in trapdefs.  Registers come back as they were."""
         cpu, mem = self.cpu, self.mem
         if getattr(self, "cpu_type", "m68k") == "ppc":
-            # Mixed mode: PPC code calling 68k code.  Save PPC state,
-            # can't actually execute 68k code without a full mixed-mode
-            # manager, so return a dummy result.  Restore PPC state so
-            # execution continues cleanly after the sc that intercepted
-            # this import.
-            ctx = cpu.context()
-            cpu.restore(ctx)
-            return 0
+            # A PPC guest calling back into its own code (an AE handler,
+            # a dialog filter, a grow-zone proc): run the routine nested
+            # on the PPC core, arguments in r3.. as the PPC convention
+            # has them.  addr may be a routine descriptor (a UPP), whose
+            # entry and TOC the descriptor parse supplies.
+            from ..ppc.imports import call_ppc_routine, parse_routine_descriptor_entry
+            entry, toc = parse_routine_descriptor_entry(self, addr)
+            values = [value for _code, value in args]
+            got = call_ppc_routine(self, cpu, entry, toc, values)
+            if result:
+                size = dispatch.SIZES.get(result, 4)
+                if size == 1:
+                    got = got & 0xFF
+                    got = got - 0x100 if got >= 0x80 else got
+                elif size == 2:
+                    got &= 0xFFFF
+                    got = got - 0x10000 if got >= 0x8000 else got
+                elif size == 4:
+                    got &= 0xFFFFFFFF
+                    got = got - 0x100000000 if got >= 0x80000000 else got
+            return got
         ctx = cpu.context()
         if result:
             cpu.sp = cpu.sp - dispatch.SIZES[result]

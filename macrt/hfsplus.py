@@ -226,6 +226,7 @@ def read_hfsplus(data) -> machfs.Volume:
         backup_ = struct.unpack_from(">I", rec, at + 28)[0]
         node.crdate, node.mddate, node.bkdate = map(
             _gmt_to_local, (crdate_, moddate_, backup_))
+        node.cnid = cnid                   # its catalog ID on the disk, kept
         cnids[cnid] = node
         children.append((parent, name, cnid, node, bool(fdflags & INVISIBLE)))
     hidden = next((cnid for parent, name, cnid, node, invisible in children

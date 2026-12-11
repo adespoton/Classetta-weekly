@@ -1170,14 +1170,21 @@ class Run:
                             match = item_ref.lower() in txt.lower()
                         except Exception:
                             match = False
-                    if match and item.enabled:
-                        # Click at the center of the item's rect, in global coords
+                    if match and item.enabled and not item.hidden:
+                        # Click at the center of the item's rect.  The rect
+                        # is in the dialog's local coordinates: put it in
+                        # Mac global coordinates first (press takes those
+                        # and converts to host ones itself).  Passing the
+                        # local center as if global landed the click at
+                        # the dialog's top-left offset from where the item
+                        # is -- BSNG's Random/Calculate buttons never
+                        # fired, only Return (the default button) did.
                         r = item.rect
-                        g = self.d.global_from_mac(Point((r.top + r.bottom) // 2,
-                                                         (r.left + r.right) // 2))
-                        self.press(g.x(), g.y())
+                        g = rec.local_to_global(Point((r.top + r.bottom) // 2,
+                                                      (r.left + r.right) // 2))
+                        self.press(g.h, g.v)
                         self.wait(CLICK_HOLD)
-                        self.release(g.x(), g.y())
+                        self.release(g.h, g.v)
                         return
         raise StepFailure(f"dialog item {item_ref!r} not found or disabled")
 

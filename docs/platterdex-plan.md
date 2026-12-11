@@ -1138,11 +1138,24 @@ scanner/UI state found and fixed:
   failed write cannot make Undo point at the wrong state.
 - Nested-layer expansion marks an item expanded only after a successful
   scan, so a cancelled scan can be retried.
+- `LazyDtcCatalog` indexes every record (disks, folders and files, in
+  file order) via `scan_records`, parsing one record at a time on
+  demand; loading all of it matches the eager parser.  v1 and legacy
+  2.0 catalogs, which `scan_records` does not cover, fall back to the
+  eager parser's offsets.
+- The update engine's identity is the item's path: a file edited in
+  place (new size, new dates) is reported "changed" and patched in
+  place, so its notes and labels survive.  Size and dates are
+  compare fields, not identity; callers passing explicit identity
+  fields to `reconcile()` still get the stricter split.
+- The batch window retries a failed eject once after a delay before
+  logging the failure.
+- An empty disk record (count 0) is detected by the dt2 parser, by
+  `scan_records` and by the lazy catalog: it is a real record,
+  ending where the next disk record begins (or at the end of the
+  data), with no items.
 
-Remaining known limitations (not fixed): `LazyDtcCatalog` indexes only
-disk offsets; the update engine matches by name+size only; the batch
-window's eject is logged but not retried on failure; an empty disk record
-(count 0) is not detected by the dt2 parser.
+None of the limitations above remain open.
 
 ## 11. Recommendation
 

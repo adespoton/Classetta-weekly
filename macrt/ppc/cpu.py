@@ -81,6 +81,9 @@ SC_INSTRUCTION = 0x44000002   # sc (system call), level 0
 # Unicorn's PPC exception number for the sc instruction.
 PPC_EXC_SYSCALL = 8
 
+VBL_COUNT, VBL_TASK_END = 10, 14    # in a VBLTask record, as the 68k core has them
+MAX_VBL_TASKS = 64
+
 # Critical interrupt bits in MSR
 MSR_EE = 0x8000   # External interrupt enable
 MSR_RI = 0x4000   # Recoverable interrupt
@@ -403,12 +406,25 @@ class CPU:
         self.mem.w32(addr, value)
 
     def vbl_counting(self) -> bool:
-        """Whether VBL tasks are counting down.  PPC: not implemented yet."""
-        return False
+        """Whether a task in the VBL queue is counting down to run.  One
+        that isn't, as the System's own never is, waits for nothing.  The
+        queue is the same low-memory one the 68k core walks: one RAM, one
+        System, whichever processor the application runs on."""
+        b = self.mem._b
+        task = struct.unpack_from(">I", b, lowmem.VBLQueue + 2)[0] & self.mask
+        last = len(b) - VBL_TASK_END
+        for _ in range(MAX_VBL_TASKS):
+            if not task:
+                return False
+            if task > last or struct.unpack_from(">h", b, task + VBL_COUNT)[0] > 0:
+                return True
+            task = struct.unpack_from(">I", b, task)[0] & self.mask
+        return True                     # a queue that goes round: look at each tick
 
     def deferred_waiting(self) -> bool:
-        """Whether deferred tasks are waiting.  PPC: not implemented yet."""
-        return False
+        """Whether there's a task in the deferred task queue."""
+        return bool(struct.unpack_from(">I", self.mem._b, lowmem.DTQueue + 2)[0]
+                    & self.mask)
 
     # =====================================================================
     # Running
@@ -504,7 +520,8 @@ class CPU:
         counting down, a Time Manager task or a deferred task waiting,
         the application's own interrupt handler, or a sound to make or
         play."""
-        return (self.sound_waiting() or self.timers_waiting())
+        return (self.vbl_counting() or self.timers_waiting()
+                or self.deferred_waiting() or self.sound_waiting())
 
     def _waits_for_tick(self, until: int) -> bool:
         """At the end of a slice: whether the core is in a loop that waits

@@ -50,7 +50,6 @@ def test_a_branch_not_taken_takes_more_or_less(code, more):
     assert untaken(bytes.fromhex(code), 0) == more
 
 
-@pytest.mark.skip(reason="pre-existing failure from upstream's merge; skipped, left for upstream to fix")
 def test_timed_code_counts_the_cycles_of_the_instructions_it_runs():
     """A branch of two words that isn't taken too, though the core says
     each instruction is a word long."""
@@ -68,8 +67,6 @@ def test_timed_code_counts_the_cycles_of_the_instructions_it_runs():
         with clock.counting(), cpu.timed(clock):
             start = clock.now()
             assert cpu.run(CODE + 18).kind == "until"
-            # The clock counts from the host's monotonic time, seconds since
-            # it booted, so the longer it's been up the more the sum rounds.
             assert (clock.now() - start) * RATE == pytest.approx(68, abs=0.01)
     finally:
         cpu.close()

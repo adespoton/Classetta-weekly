@@ -72,7 +72,6 @@ MAC_1904 = 2082844800                   # seconds from 1904 to 1970
 SECTOR, TAG = 512, 12                   # a floppy sector, and the tag the drive keeps with it
 MAPPED = 16 << 20                       # an image this big is mapped, not read
 MEMORY_GUARD = 512 * 1024 * 1024       # the volume bytes a run keeps in RAM at once
-MEMORY_GUARD = 512 * 1024 * 1024       # the volume bytes a run keeps in RAM at once
 CD_IMAGES = (".iso", ".cdr", ".toast")  # the names an image macrt mounts as a CD-ROM ends in
 ISO_9660_AT = 16 * 2048 + 1             # the first volume descriptor's "CD001" (ECMA-119)
 CD_SECTOR, CD_DATA = 2352, 2048         # a CD sector whole, and the data in it (ECMA-130)
@@ -86,14 +85,23 @@ _VOLUME_BYTES = 0                                     # the volume bytes held at
 
 def _cache_volume(key: str, size: int) -> None:
     """Keep the volumes a run has open, and stay under the memory guard by
-    evicting the least recently loaded when it goes past it."""
+    evicting the least recently loaded when it goes past it.  A volume
+    loaded again replaces its old entry (and moves to most-recent), it
+    does not add its bytes a second time."""
     global _VOLUME_BYTES
-    _VOLUME_CACHE[key] = _VOLUME_CACHE.pop(key, 0) + size
-    _VOLUME_BYTES += size
+    _VOLUME_BYTES += size - _VOLUME_CACHE.pop(key, 0)
+    _VOLUME_CACHE[key] = size
     while _VOLUME_BYTES > MEMORY_GUARD and _VOLUME_CACHE:
         old, n = _VOLUME_CACHE.popitem(last=False)
         _VOLUME_BYTES -= n
         log.debug("macrt.macfile: evicted volume %r (%.1f MB)", old, n / (1024 * 1024))
+
+
+def _evict_volume(key: str) -> None:
+    """Drop one volume from the guard's accounting (an unmount), keeping
+    the byte total honest — a bare dict pop left it permanently higher."""
+    global _VOLUME_BYTES
+    _VOLUME_BYTES -= _VOLUME_CACHE.pop(key, 0)
 
 
 def _vol_size(source, data) -> int:
@@ -420,8 +428,8 @@ def _peek_apple(fh, path: str, size: int, head: bytes):
     if parsed is None:
         return None
     magic, entries = parsed
-    for off, length in entries.values():
-        if off + length > size:
+    for eid, (off, length) in entries.items():
+        if off + length > size and not (magic == APPLE_DOUBLE and eid == AS_DATA):
             raise ValueError("AppleSingle/AppleDouble file is cut short")
     span = entries.get(AS_FINDER_INFO)
     finfo = _read_exact(fh, *span) if span and span[1] >= 10 else b""
@@ -495,8 +503,9 @@ def _side_fork(path: Path, top: Path, links: bool):
                             parsed = apple_single_entries(head)
                     if parsed is not None:
                         _magic, entries = parsed
-                        for off, length in entries.values():
-                            if off + length > st.st_size:
+                        for eid, (off, length) in entries.items():
+                            if off + length > st.st_size and not (
+                                    _magic == APPLE_DOUBLE and eid == AS_DATA):
                                 parsed = None
                                 break
                         if parsed is None:
@@ -1432,6 +1441,8 @@ def _read_hfs(data) -> machfs.Volume:
         else:                                           # a thread
             continue
         node.crdate, node.mddate, node.bkdate = dates
+        node.cnid = cnid                   # its catalog ID on the disk, kept:
+                                         # software compares its own against it
         cnids[cnid] = node
         children.append((parent, name, node))
     for parent, name, node in children:
@@ -1643,16 +1654,25 @@ def load_volume(source: str | os.PathLike | bytes | mmap.mmap) -> machfs.Volume:
         data = data[part[0]:part[1]]
     start = _volume_start(data)
     startup = _startup_name(bytes(data[start[0]:start[0] + 1024])) if start else None
+    def _tagged(vol):
+        # Where this volume came from, when it came from a host path: the
+        # File Manager recognises a second parse of the same image (the
+        # boot image also named as a disk) as the same volume, instead of
+        # mounting two diverging copies of it.
+        if isinstance(source, (str, os.PathLike)):
+            vol.source_path = str(Path(source).resolve())
+        return vol
+
     if start and start[1] in (b"H+", b"HX"):
         from .hfsplus import read_hfsplus
         vol = read_hfsplus(data[start[0]:] if start[0] else data)
         vol.size, vol.startup, vol.disk = len(data), startup, disk
-        return vol
+        return _tagged(vol)
     allocation = _allocation(data, start)
     if start and start[1] == MFS_SIGNATURE:
         vol = _read_mfs(bytes(data[start[0]:]), start[0] // SECTOR)
         vol.size, vol.startup, vol.disk, vol.allocation = len(data), startup, disk, allocation
-        return vol
+        return _tagged(vol)
     stem = Path(source).stem if not isinstance(source, (bytes, bytearray, mmap.mmap)) else "CDROM"
     try:
         if start and start[1] == HFS_SIGNATURE and _embedded(data[start[0]:]) is not None:
@@ -1700,7 +1720,7 @@ def load_volume(source: str | os.PathLike | bytes | mmap.mmap) -> machfs.Volume:
     vol.startup, vol.disk, vol.allocation = startup, disk, allocation
     _cache_volume(str(source) if not isinstance(source, (bytes, bytearray, mmap.mmap))
                   else f"<bytes {id(data):x}>", _vol_size(source, data))
-    return vol
+    return _tagged(vol)
 
 
 def _allocation(data, start: tuple[int, bytes] | None) -> tuple[int, int, int] | None:
@@ -1871,6 +1891,15 @@ def _parse_apple_single(data: bytes) -> tuple[int, dict[int, bytes]] | None:
     for i in range(n):
         eid, off, length = struct.unpack_from(">III", data, 26 + 12 * i)
         if off + length > len(data):
+            if magic == APPLE_DOUBLE and eid == AS_DATA:
+                # A data-fork entry in an AppleDouble header describes
+                # the file beside it, not bytes in this one: some
+                # writers (unar's among them) write one whose span runs
+                # past the sidecar's end.  It is never read from here,
+                # so skipping it beats rejecting the whole sidecar --
+                # which left the resource fork empty and the segment
+                # loader reporting CODE 1 missing (error 15).
+                continue
             raise ValueError("AppleSingle/AppleDouble file is cut short")
         entries[eid] = data[off:off + length]
     return magic, entries
@@ -2638,6 +2667,11 @@ def _volume_or_file(path: str | os.PathLike, *,
             problem = e
     if volume is not None:
         volume.cdrom = low in CD_IMAGES or _raw_cd(raw) or cue_bin
+        if path.exists() and not hasattr(volume, "source_path"):
+            # load_volume was handed the bytes, not the path: say where
+            # they came from anyway, so the same image named as both
+            # boot image and disk mounts once (see load_volume._tagged).
+            volume.source_path = str(path.resolve())
         return volume, None
     f = load_file(path)
     if problem is not None and (not f.rsrc or dmg.is_ndif_fork(f.rsrc)

@@ -81,10 +81,13 @@ def test_items_after_large_suffix_parse():
     assert parsed.name == 'hello.txt'
     parsed2, _ = _parse_item_at(data, nxt)
     assert parsed2.name == 'world.txt'
-    # The offset walk must land on the disk record only; no phantom
-    # disk records picked up inside the suffix.
+    # The offset index holds every record (disk and items) and no
+    # phantom records picked up inside the suffix.
     cat = LazyDtcCatalog(data)
-    assert cat._item_offsets == [HEADER_SIZE]
+    assert cat._item_offsets == [HEADER_SIZE,
+                                 HEADER_SIZE + len(disk),
+                                 HEADER_SIZE + len(disk) + len(_item('hello.txt'))]
+    assert [i.name for i in cat.load_all()] == ['Big Disk', 'hello.txt', 'world.txt']
 
 
 def test_second_disk_found_after_large_suffix():
@@ -94,11 +97,14 @@ def test_second_disk_found_after_large_suffix():
     disk2 = _disk_record('Second Disk', 1, b'\x13Small' + b'\x00' * 302)
     data = _header() + disk1 + items1 + disk2 + _item('world.txt')
     cat = LazyDtcCatalog(data)
-    assert cat._item_offsets == [HEADER_SIZE, disk2_off]
-    # load_item only parses the index-0 disk record; other entries are
-    # placeholders carrying the offset the walk computed.
-    d2 = cat.load_item(1)
+    assert cat._item_offsets == [HEADER_SIZE, HEADER_SIZE + len(disk1),
+                                 disk2_off, disk2_off + len(disk2)]
+    # Every index loads as its real record, not a placeholder.
+    assert cat.load_item(1).name == 'hello.txt'
+    d2 = cat.load_item(2)
     assert d2.offset == disk2_off
+    assert d2.kind == 'disk' and d2.name == 'Second Disk' and d2.items == 1
+    assert cat.load_item(3).name == 'world.txt'
 
 
 def test_suffix_of_exactly_308_still_parses():
@@ -109,7 +115,8 @@ def test_suffix_of_exactly_308_still_parses():
     disk2 = _disk_record('Second Disk', 1, suffix)
     data = _header() + disk1 + items1 + disk2 + _item('world.txt')
     cat = LazyDtcCatalog(data)
-    assert cat._item_offsets == [HEADER_SIZE, disk2_off]
+    assert cat._item_offsets == [HEADER_SIZE, HEADER_SIZE + len(disk1),
+                                 disk2_off, disk2_off + len(disk2)]
     d0 = cat.load_item(0)
     assert d0.suffix == suffix
     assert len(d0.suffix) == 308
@@ -123,20 +130,74 @@ def test_suffix_smaller_than_308_still_parses():
     disk2 = _disk_record('Second Disk', 1, suffix)
     data = _header() + disk1 + items1 + disk2 + _item('world.txt')
     cat = LazyDtcCatalog(data)
-    assert cat._item_offsets == [HEADER_SIZE, disk2_off]
+    assert cat._item_offsets == [HEADER_SIZE, HEADER_SIZE + len(disk1),
+                                 disk2_off, disk2_off + len(disk2)]
     d0 = cat.load_item(0)
     assert d0.suffix == suffix
     assert len(d0.suffix) == 100
 
 
-def test_damaged_catalog_falls_back_to_308():
+def test_an_empty_disk_is_a_record():
+    # count 0 used to be undetectable (_is_disk_record wanted >= 1) and
+    # the walkers skipped the record entirely, so an empty disk
+    # vanished from the catalog.
+    from disktracker.disktracker import parse_dtc, scan_records
+
+    suffix = b'\x13Phys' + b'\x00' * (308 - 5)
+    disk1 = _disk_record('First Disk', 1, suffix)
+    empty_off = HEADER_SIZE + len(disk1) + len(_item('hello.txt'))
+    empty = _disk_record('Empty Disk', 0, suffix)
+    disk2_off = empty_off + len(empty)
+    disk2 = _disk_record('Second Disk', 1, suffix)
+    data = (_header() + disk1 + _item('hello.txt') + empty + disk2
+            + _item('world.txt'))
+
+    parsed = parse_dtc(data)
+    disks = [(i.name, i.items) for i in parsed if i.kind == 'disk']
+    assert disks == [('First Disk', 1), ('Empty Disk', 0), ('Second Disk', 1)]
+    empty_item = next(i for i in parsed if i.name == 'Empty Disk')
+    assert empty_item.offset == empty_off and empty_item.end == disk2_off
+    assert empty_item.suffix == suffix
+
+    refs = [r for r in scan_records(data) if r.kind == 'disk']
+    assert [(r.name, r.items, r.offset, r.end) for r in refs] == [
+        ('First Disk', 1, HEADER_SIZE, HEADER_SIZE + len(disk1)),
+        ('Empty Disk', 0, empty_off, disk2_off),
+        ('Second Disk', 1, disk2_off, disk2_off + len(disk2))]
+
+    cat = LazyDtcCatalog(data)
+    assert cat._item_offsets == [HEADER_SIZE, HEADER_SIZE + len(disk1),
+                                 empty_off, disk2_off, disk2_off + len(disk2)]
+    d = cat.load_item(2)
+    assert d.kind == 'disk' and d.name == 'Empty Disk' and d.items == 0
+    assert d.suffix == suffix
+
+
+def test_an_empty_disk_at_the_end_of_the_catalog_is_a_record():
+    from disktracker.disktracker import parse_dtc
+
+    suffix = b'\x13Phys' + b'\x00' * (308 - 5)
+    data = _header() + _disk_record('Only Disk', 1, suffix) + _item('x.txt') \
+        + _disk_record('Empty Disk', 0, suffix)
+    disks = [i.name for i in parse_dtc(data) if i.kind == 'disk']
+    assert disks == ['Only Disk', 'Empty Disk']
+    cat = LazyDtcCatalog(data)
+    assert cat.load_item(2).suffix == suffix
+
+
+def test_damaged_catalog_keeps_its_disk_record_without_crashing():
     # count claims one item but the record is followed by 724 bytes of
-    # 0xFF with no parseable item: the scan returns None and lazy.py
-    # falls back to the historical 308-byte assumption instead of crashing.
+    # 0xFF with no parseable item.  The disk record still counts, its
+    # suffix running to the end of the data (the eager parser's
+    # reading), instead of the old lazy-only 308-byte fallback
+    # mis-locating whatever followed.
+    from disktracker.disktracker import parse_dtc
+
     disk = _disk_record('Broken Disk', 1, b'\xff' * 724)
     data = _header() + disk
     cat = LazyDtcCatalog(data)  # must not raise
     d = cat.load_item(0)
     after = HEADER_SIZE + 0x53 + len('Broken Disk')
-    assert d.suffix == data[after:after + 308]
-    assert len(d.suffix) == 308
+    assert d.suffix == data[after:]
+    assert len(d.suffix) == 724
+    assert cat.load_all() == parse_dtc(data)

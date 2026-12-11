@@ -526,7 +526,7 @@ class Display(QObject):
         if self.config.cpu_type == "ppc" and app is not None:
             from macrt.pef import (PefContainer, PefLoader,
                                    cfrg_data_fork_offset, pef_container_offset)
-            from macrt.ppc.imports import build_import_space
+            from macrt.ppc.imports import build_import_space, import_space_size
             try:
                 data = bytes(app.data)
                 off = -1
@@ -573,7 +573,7 @@ class Display(QObject):
                     # Process already made there.)
                     symbols = container.imported_symbols()
                     _, span = loader.layout(container, 0)
-                    span += 32 + len(symbols) * 64 + 16
+                    span += import_space_size(symbols) + 16
                     block = proc.heap.new_ptr(span, clear=True)
                     if not block:
                         # Some PPC apps' SIZE partition is smaller than
@@ -595,6 +595,7 @@ class Display(QObject):
                                                sections_end)
                     loaded = loader.load(container, mem, space.values, base)
                     proc.ppc_stub_map = space.stub_map
+                    proc.ppc_imports = {i.name: i for i in space.infos}
                     proc.ppc_exit_stub = space.exit_stub
                     proc.ppc_trap_stub = space.trap_stub
                     proc.ppc_entry_point = loaded.entry_pc or None
@@ -1164,7 +1165,7 @@ class Display(QObject):
                         fs.unmount(v)
                         # Clean up cache in macfile
                         from .. import macfile
-                        macfile._VOLUME_CACHE.pop(str(v.store.source) if hasattr(v.store, "source") and v.store.source else "", None)
+                        macfile._evict_volume(str(v.store.source) if hasattr(v.store, "source") and v.store.source else "")
                     except Exception:
                         pass
         

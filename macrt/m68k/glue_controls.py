@@ -68,16 +68,35 @@ def controls_of(t, w) -> list[Control]:
     return out
 
 
+# The procID _proc_id reports for a definition procedure that is no
+# System file CDEF: an application's own CDEF (even one with a
+# System CDEF's ID, like Flash 2's CDEF 0), or raw code an
+# application put in contrlDefProc itself.  -1 is the right sentinel
+# for it, and this is why: a procID is (resource ID << 4) | variant,
+# resource IDs answering here are the System's non-negative ones
+# (0, 1, 63), and -1 matches none of them — ``standard()`` and
+# ``is_popup()`` both test proc_id >> 4, so an unknown definition
+# falls through to ``message()``'s guest-code path instead of being
+# mistaken for CDEF 0 and drawn in Python.  Returning 0 would be
+# wrong for exactly that reason; the sentinel keeps the variation
+# in the low nibble, which is also the encoding a hypothetical
+# CDEF -1 would have.  It is internal only: no trap hands a procID
+# built here back to the guest (GetControlVariant reads the
+# variation off the control itself).
+NON_SYSTEM_CDEF_ID = -1
+
+
 def _proc_id(t, c: Control) -> int:
     # Look up the resource that the control's definition procedure
-    # handle is referencing, if any
+    # handle is referencing, if any.  Only the System file is asked:
+    # an application CDEF with a standard ID must not be reported
+    # as that standard CDEF (see NON_SYSTEM_CDEF_ID above).
     defproc_masked = c.def_proc & t.mem.system.addr_mask
     rsrc_type, rsrc_id = t.system.defproc_id(defproc_masked)
 
-    # The handle doesn't necessarily have to point to a resource
-    # TODO: is -1 actually the correct thing to return here?
+    # The handle doesn't necessarily have to point to a resource.
     if rsrc_type != "CDEF":
-        return (-1 << 4) | c.variation
+        return (NON_SYSTEM_CDEF_ID << 4) | c.variation
 
     # return CDEF resource ID in high 4 bits, variant ID in low 4 bits
     return (rsrc_id << 4) | c.variation

@@ -668,6 +668,29 @@ def _align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) & ~(alignment - 1)
 
 
+def _is_descriptor_stub(mem, at: int) -> bool:
+    """Whether a Metrowerks routine-descriptor stub sits at ``at``:
+    ``lwz r4,disp(r2); lwz r5,0(r4); mr r3,r2; mtctr r5; lwz r2,4(r4);
+    bctr`` -- the stub a descriptor's code word names when the code
+    dispatches through another descriptor in the TOC."""
+    try:
+        w = [mem.r32(at + 4 * i) for i in range(6)]
+    except Exception:                                     # noqa: BLE001 - not RAM
+        return False
+
+    def lwz(word: int, rt: int, ra: int) -> bool:
+        return word >> 26 == 32 and (word >> 21) & 31 == rt and (word >> 16) & 31 == ra
+
+    return (lwz(w[0], 4, 2)
+            and lwz(w[1], 5, 4) and w[1] & 0xFFFF == 0
+            and w[2] >> 26 == 31 and (w[2] >> 21) & 31 == 3
+            and (w[2] >> 16) & 31 == 2 and (w[2] >> 11) & 31 == 2
+            and w[3] >> 26 == 31 and (w[3] >> 21) & 31 == 5
+            and (w[3] >> 16) & 31 == 9                    # SPR 9 = CTR
+            and lwz(w[4], 2, 4) and w[4] & 0xFFFF == 4
+            and w[5] == 0x4E800420)                       # bctr
+
+
 class PefLoader:
     """Lays out and relocates a PEF container's instantiated sections
     in guest memory.
@@ -757,6 +780,18 @@ class PefLoader:
             elif loader.main_offset + 8 <= len(images[loader.main_section]):
                 entry_pc = mem.r32(at)
                 entry_toc = mem.r32(at + 4)
+        # SK8 1.2 PPC's entry descriptors point 2 bytes past their
+        # stubs (and its TOC word is odd in the same way): the stub
+        # itself sits at the 4-aligned address just below, clean
+        # Metrowerks descriptor code, but the descriptor names
+        # entry+2, where execution dies.  Snap only on the stub
+        # pattern, so a well-formed PEF is untouched.
+        if entry_pc % 4 == 2 and _is_descriptor_stub(mem, entry_pc - 2):
+            entry_pc -= 2
+        if entry_toc and entry_toc % 4:
+            aligned_toc = entry_toc & ~3
+            if aligned_toc == toc_base or aligned_toc in load_addrs.values():
+                entry_toc = aligned_toc
         if not entry_pc:
             for index in sorted(load_addrs):
                 if container.sections[index].section_kind == SECTION_KIND_CODE:

@@ -11,12 +11,12 @@ from conftest import Recorder
 from guest import Guest, Processor
 from PyQt6.QtGui import QColor, QImage
 
-from macrt.m68k import glue_controls
+from macrt.m68k import glue_controls, popups
 from macrt.m68k.glue_controls import TrackControl, _test, controls_of, message
 from macrt.macfile import open_application
 from macrt.resfork import Resource
 from macrt.toolbox import constants as k
-from macrt.toolbox.controls import TITLE, Control, Geometry
+from macrt.toolbox.controls import TITLE, Control, Geometry, standard
 from macrt.toolbox.qdraw import ImageSurface
 from macrt.toolbox.quickdraw import new_rgn
 from macrt.toolbox.types import Point, Rect
@@ -206,6 +206,30 @@ def test_an_applications_own_cdef_0_is_called(qapp):
     message(g, button, k.initCntl)
     assert g.calls == [(g.heap.deref(own),
                         (("h", 0), ("p", button.handle), ("h", k.initCntl), ("l", 0)))]
+
+
+def test_a_defproc_that_is_no_system_cdef_is_not_a_standard_one(qapp):
+    """_proc_id's -1: a handle that is no System CDEF (raw code of the
+    application's own in contrlDefProc, variation 3 in its high byte)
+    reports CDEF ID -1 — neither standard nor pop-up, so message()
+    calls the guest code.  It must not report 0: that is the System's
+    button CDEF, drawn here, and the application's own code would
+    never run.  A System CDEF 0 handle by contrast reports 0."""
+    g = Guest()
+    code = g.handle(bytes.fromhex("4EF9 0010 0000"))        # JMP $100000
+    own = _control(g, 3 << 24 | code)
+    pid = glue_controls._proc_id(g, own)
+    assert pid == (-1 << 4) | 3
+    assert pid >> 4 == -1 and pid & 0xF == 3
+    assert not standard(pid) and not popups.is_popup(pid)
+
+    system = _control(g, g.system.defproc("CDEF", 0))
+    pid = glue_controls._proc_id(g, system)
+    assert pid >> 4 == 0 and standard(pid)
+
+    # No definition procedure at all is likewise no standard CDEF.
+    pid = glue_controls._proc_id(g, _control(g, 0))
+    assert pid >> 4 == -1 and not standard(pid)
 
 
 def test_a_32_bit_control_doesnt_get_upper_8_bits_corrupted(qapp):

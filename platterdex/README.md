@@ -33,8 +33,8 @@ Labels: JSON templates, a small `QGraphicsScene` editor, field
 substitution and in-memory assignment to disks. DiskTracker stores
 assignments in a volume block this corpus lacks, so assignments are not
 written back to `.dtc`. Label→Sheet Layout imposes labels on a page
-grid and exports PDF via `QPdfWriter`. Copy counts are not yet applied
-to a sheet.
+grid and exports PDF via `QPdfWriter`. A disk's assigned copy count
+repeats its label on the sheet (once per copy).
 
 Scan→Scan Folder builds a catalog from a directory tree; Scan Image
 and Batch Scan handle disk images; Update From Folder reports

@@ -1,5 +1,9 @@
 # Implementation Plan: Documentation Update
 
+Status: done — `gaps.md` records the per-guide audit (running-apps,
+titles, toolbox, architecture and development guides all carry the
+Disktracker/Filer sections and examples).  Kept for history.
+
 ## Objective
 Update documentation to include Disktracker and Filer support, ensuring all guides reflect current capabilities.
 

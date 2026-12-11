@@ -251,6 +251,29 @@ def test_apple_double_odd_cases(tmp_path):
     assert (g.name, g.rsrc, g.type) == ("Ex", FORK, b"APPL")
 
 
+def test_apple_double_with_a_data_entry_past_its_end_keeps_its_resource_fork(tmp_path):
+    # Some writers (unar's among them) put a data-fork entry in the
+    # AppleDouble header whose span runs past the sidecar's end: it
+    # describes the file beside it, not bytes in this one.  Rejecting
+    # the whole sidecar for it left the resource fork empty and the
+    # segment loader reporting CODE 1 missing (error 15).
+    entries = [(1, 0, 999999), (2, None, len(FORK)), (9, None, len(finder_info()))]
+    head = struct.pack(">II16sH", 0x00051607, 0x00020000, b"", len(entries))
+    body = FORK + finder_info()
+    at = len(head) + 12 * len(entries)
+    descs, off = b"", at
+    for eid, where, length in entries:
+        if where is None:
+            where, off = off, off + length
+        descs += struct.pack(">III", eid, where, length)
+    (tmp_path / "App").write_bytes(b"data fork")
+    (tmp_path / "._App").write_bytes(head + descs + body)
+    f = load_file(tmp_path / "App")
+    assert (f.data, f.rsrc, f.type, f.creator) == (b"data fork", FORK, b"APPL", b"TEST")
+    assert [g.name for g in HostFolder(tmp_path).files()] == ["App"]
+    assert HostFolder(tmp_path).find("App").rsrc == FORK
+
+
 def test_basilisk_and_executor_side_files(tmp_path):
     (tmp_path / ".rsrc").mkdir()
     (tmp_path / ".finf").mkdir()

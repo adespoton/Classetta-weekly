@@ -271,14 +271,16 @@ def _is_disk_record(data: bytes, off: int) -> bool:
     name length at +0x52 and a printable name at +0x53, with the same name
     echoed at +0x19 (embedded volume-name field).  The echo matches every
     known disk record in the corpus and rejects item records and catalog
-    junk, so b0 is not constrained.
+    junk, so b0 is not constrained.  The count may be 0: an empty disk is
+    a real record (no items follow it), and the echo guard above is what
+    keeps a stray run of zero bytes from passing as one.
     """
     if off + 0x53 >= len(data):
         return False
     if data[off + 1:off + 5] != b'\x00\x00\x00\x00':
         return False
     count = struct.unpack('>I', data[off + 0x14:off + 0x18])[0]
-    if not (1 <= count <= 1_000_000):
+    if count > 1_000_000:
         return False
     nlen = data[off + 0x52]
     if not (1 <= nlen <= 63):
@@ -572,6 +574,16 @@ def _find_first_item(data: bytes, after_name: int, max_scan: int = 5000) -> int 
     return fallback
 
 
+def _next_disk_record(data: bytes, start: int) -> int:
+    """Offset of the next disk record at or after start, or len(data):
+    where a disk record with no items (an empty disk, or one whose items
+    no longer parse) ends and the following one begins."""
+    for probe in range(start, len(data)):
+        if _is_disk_record(data, probe):
+            return probe
+    return len(data)
+
+
 def _parse_dtc_v2(data: bytes) -> List[Item]:
     """Parse Disk Tracker 2 .dtc format."""
     out: List[Item] = []
@@ -590,13 +602,18 @@ def _parse_dtc_v2(data: bytes) -> List[Item]:
         # Find where first item starts (suffix length is variable)
         first_item = _find_first_item(data, after) if count > 0 else None
         if first_item is None:
-            # No items found; scan forward for next disk record
-            probe = after + 308
-            while probe < len(data) - 0x52 and not _is_disk_record(data, probe):
-                probe += 1
-            else:
-                off = probe
-                continue
+            # An empty disk (count 0), or one whose items no longer
+            # parse: the record still counts, ending where the next
+            # disk record begins (or at the end of the data).
+            end = _next_disk_record(data, after)
+            out.append(Item(kind='disk', name=name, offset=off, items=count,
+                            created=struct.unpack('>I', data[off + 6:off + 10])[0],
+                            modified=struct.unpack('>I', data[off + 10:off + 14])[0],
+                            suffix=data[after:end],
+                            front=data[off:after],
+                            raw=data[off:end], end=end))
+            off = end
+            continue
 
         disk_rec = Item(kind='disk', name=name, offset=off, items=count,
                         created=struct.unpack('>I', data[off + 6:off + 10])[0],
@@ -703,10 +720,14 @@ def scan_records(data) -> List[RecordRef]:
         after = off + 0x53 + nlen
         first = _find_first_item(data, after) if count > 0 else None
         if first is None:
-            probe = after + 308
-            while probe < len(data) - 0x52 and not _is_disk_record(data, probe):
-                probe += 1
-            off = probe
+            # Empty disk (or unparseable items): keep the record,
+            # ending where the next disk record begins.
+            end = _next_disk_record(data, after)
+            out.append(RecordRef(
+                off, end, 0, 'disk', name, items=count,
+                created=struct.unpack('>I', data[off + 6:off + 10])[0],
+                modified=struct.unpack('>I', data[off + 10:off + 14])[0]))
+            off = end
             continue
         out.append(RecordRef(
             off, first, 0, 'disk', name, items=count,
