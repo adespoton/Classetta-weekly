@@ -137,6 +137,21 @@ themselves are third-party and are not committed here.
   handler now delegates to the 68k `FindFolder` glue; Settlers II
   Demo reaches its missing-data-files dialog.
 
+- [x] **PPC PixMap imports unimplemented.** Shark! Shark! faulted
+  copying the main screen's colour-table seed into its offscreen
+  PixMap: `NewPixMap` returning 0 left the record pattern-filled.
+  Implemented `NewPixMap`, `DisposePixMap`, `CopyPixMap`, `GetCTable`,
+  plus `CopyBits`, `Microseconds` and `Random` delegations the game
+  uses every frame. It now runs to its window.
+
+- [ ] **PPC `FindSymbol` cannot synthesize data symbols.** RealPlayer
+  G2 looks up `__gSLMGlobal`, a global struct in its SLMGlobal
+  fragment, and dispatches methods through fields at +0x10/+0x74. A
+  synthesized callable descriptor read as that struct faults;
+  returning `fnfErr` makes it branch through the unwritten symbol
+  instead (PC 4). Either way it cannot initialise without the
+  fragment's own global. Sample: RealPlayer G2 (MacAddict_037).
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW

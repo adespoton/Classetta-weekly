@@ -814,6 +814,11 @@ def _find_symbol(t, cpu):
     # FindSymbol(connID, ConstStr255Param, void **symbol): hand back a
     # descriptor for a synthesized stub of that name.
     name = _pstr(t, cpu, 2)
+    if name.startswith('__') and name.lstrip('_') not in HANDLERS:
+        # A data symbol (RealPlayer's __gSLMGlobal global struct):
+        # only callable stubs can be synthesized, and a descriptor
+        # read back as data faults worse than failing the lookup.
+        return -43          # fnfErr
     addr = _dynamic_symbol_addr(t, name)
     out = _arg(cpu, 3)
     if out and addr:
@@ -1838,6 +1843,57 @@ def _set_gdevice(t, cpu):
     return 0
 
 
+def _new_pixmap(t, cpu):
+    # NewPixMap() -> PixMapHandle. Shark! Shark!'s offscreen PixMap
+    # came from here unimplemented (nil record, pattern-filled
+    # pmTable), and faulted copying the main screen's colour-table
+    # seed into it.
+    from ..m68k.glue_cport import NewPixMap
+    return NewPixMap(t)
+
+
+def _dispose_pixmap(t, cpu):
+    from ..m68k.glue_cport import DisposePixMap
+    DisposePixMap(t, _arg(cpu, 1))
+    return 0
+
+
+def _copy_pixmap(t, cpu):
+    from ..m68k.glue_cport import CopyPixMap
+    CopyPixMap(t, _arg(cpu, 1), _arg(cpu, 2))
+    return 0
+
+
+def _get_ctable(t, cpu):
+    from ..m68k.glue_color import GetCTable
+    return GetCTable(t, _s16(_arg(cpu, 1)))
+
+
+def _copy_bits(t, cpu):
+    # CopyBits(srcBits, dstBits, srcRect, dstRect, mode, maskRgn):
+    # Shark! Shark! blits its framebuffer this way every frame.
+    from ..m68k.glue_quickdraw import CopyBits
+    CopyBits(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3), _arg(cpu, 4),
+             _s16(_arg(cpu, 5)), _arg(cpu, 6))
+    return 0
+
+
+def _microseconds(t, cpu):
+    # Microseconds(microseconds *) -> void: 64-bit count at the pointer.
+    from ..m68k.glue_os import microseconds
+    p = _arg(cpu, 1)
+    if p:
+        us = microseconds()
+        t.mem.w32(p, (us >> 32) & 0xFFFFFFFF)
+        t.mem.w32(p + 4, us & 0xFFFFFFFF)
+    return 0
+
+
+def _random(t, cpu):
+    from ..m68k.glue_quickdraw import Random
+    return Random(t) & 0xFFFF
+
+
 def _new_gworld(t, cpu):
     from ..m68k.glue_gworld import NewGWorld
     if _trace_enabled():
@@ -2075,6 +2131,10 @@ HANDLERS = {
     "ValidRect": _valid_rect, "UnlockPixels": _unlock_pixels,
     "StackSpace": _stack_space, "StdBits": _std_bits, "ShowHide": _no_op,
     "GetGDevice": _get_gdevice, "SetGDevice": _set_gdevice,
+    "NewPixMap": _new_pixmap, "DisposePixMap": _dispose_pixmap,
+    "CopyPixMap": _copy_pixmap, "GetCTable": _get_ctable,
+    "CopyBits": _copy_bits, "Microseconds": _microseconds,
+    "Random": _random,
     "NewGWorld": _new_gworld, "DisposeGWorld": _dispose_gworld,
     "OpenDriver": _open_driver,
     "CustomGetFile": _custom_get_file,
