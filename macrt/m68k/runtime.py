@@ -30,6 +30,7 @@ from __future__ import annotations
 import collections
 import functools
 import logging
+import os
 import struct
 import sys
 import threading
@@ -924,6 +925,15 @@ class Runner:
                 log.info("%s called traps macrt doesn't implement: %s",
                          self.process.name, summary)
 
+    def _ppc_reg_dump(self, cpu) -> None:
+        """With MACRT_PPC_TRACE, print every register at a PPC stop:
+        ctr/lr say whether the app branched through a count register
+        (bctrl to a bad pointer) or returned to a bad link register."""
+        if os.environ.get("MACRT_PPC_TRACE"):
+            regs = " ".join(f"r{n}={cpu.r(n):#010x}" for n in range(32))
+            print(f"PPCREGS {regs} lr={cpu.lr:#x} ctr={cpu.ctr:#x}",
+                  flush=True)
+
     def _run_ppc(self, toolbox: Toolbox) -> None:
         """Run a PowerPC application.  Sets up PPC registers, enters the
         PEF entry point, and runs the CPU loop dispatching sc traps to
@@ -981,6 +991,7 @@ class Runner:
                 elif event.kind == "exception":
                     log.error("PPC exception 0x%02X at PC 0x%06X",
                               event.detail, event.at)
+                    self._ppc_reg_dump(cpu)
                     self.internal_error = f"PPC exception 0x{event.detail:02X}"
                     break
                 elif event.kind == "fault":
@@ -995,6 +1006,7 @@ class Runner:
                             # Same instruction faults again: give up
                             log.error("PPC fault at PC 0x%06X: errno %d",
                                       event.at, event.detail)
+                            self._ppc_reg_dump(cpu)
                             self.internal_error = f"PPC fault at 0x{event.at:06X}"
                             break
                         self._ppc_fault_pc = event.at
@@ -1007,10 +1019,12 @@ class Runner:
                     if self.cpu_type == "ppc" and event.detail == 8:
                         log.error("PPC fetch fault at PC 0x%06X: unresolved import return",
                                   event.at)
+                        self._ppc_reg_dump(cpu)
                         self.internal_error = f"PPC fetch fault at 0x{event.at:06X}"
                         break
                     log.error("PPC fault at PC 0x%06X: errno %d",
                               event.at, event.detail)
+                    self._ppc_reg_dump(cpu)
                     self.internal_error = f"PPC fault at 0x{event.at:06X}"
                     break
         except ProcessKilled:

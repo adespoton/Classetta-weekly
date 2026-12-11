@@ -51,6 +51,24 @@ themselves are third-party and are not committed here.
   `SHEL` 0, 120982 bytes) — loads and quits cleanly; same pattern in
   Bumbler DEMO, Fast Eddie 3.0a, Mac Appraiser 1.0.
 
+- [x] **PPC apps branching to PC 4 after unimplemented imports that
+  return 0.** Two shapes: (a) Blood Bath Demo PPC 1.35 called
+  OpenResFile/SetEntries/MakeITable/ShowCursor/LMGet/SetCurDirStore —
+  all unimplemented, returning 0 — then branched to address 4.
+  Implemented all six (OpenResFile via the Resource Manager,
+  SetEntries/MakeITable via the 68k colour glue, CurDirStore via
+  lowmem); the app now reaches its missing-resources dialog.
+  (b) Mah Jong Parlour Demonstration looks symbols up at runtime:
+  GetSharedLibrary("PrivateInterfaceLib") + FindSymbol for
+  GetEmulatorRegister/SetEmulatorRegister, both previously returning
+  0 with nothing written through the out-pointer, then it called
+  through the empty result and died at PC 4. GetSharedLibrary and
+  FindSymbol are now implemented: FindSymbol synthesizes a stub +
+  descriptor in the app heap, registers it in the stub map, and
+  writes the descriptor address through the out-pointer. The app now
+  quits cleanly through StdCLib exit. The PPC exception/fault paths
+  also dump all registers under MACRT_PPC_TRACE.
+
 ## Task list
 
 Robustness improvements identified by comparing macrt with ROMAW

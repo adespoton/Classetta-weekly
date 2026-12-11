@@ -672,6 +672,92 @@ def _cur_res_file(t, cpu):
     return t.tb.CurResFile()
 
 
+def _lm_get_cur_dir_store(t, cpu):
+    from ..toolbox import lowmem
+    return t.process.world.r32(lowmem.CurDirStore)
+
+
+def _lm_set_cur_dir_store(t, cpu):
+    from ..toolbox import lowmem
+    t.process.world.w32(lowmem.CurDirStore, _arg(cpu, 1))
+    return 0
+
+
+def _open_res_file(t, cpu):
+    # OpenResFile(Str255 *) -> short: the new file's refNum, -1 when the
+    # file isn't found (t.tb sets the resource error either way).
+    return t.tb.OpenResFile(_pstr(t, cpu, 1)) & 0xFFFF
+
+
+def _set_entries(t, cpu):
+    from ..m68k.glue_color import SetEntries
+    SetEntries(t, _s16(_arg(cpu, 1)), _s16(_arg(cpu, 2)), _arg(cpu, 3))
+    return 0
+
+
+def _make_itable(t, cpu):
+    from ..m68k.glue_color import MakeITable
+    MakeITable(t, _arg(cpu, 1), _arg(cpu, 2), _s16(_arg(cpu, 3)))
+    return 0
+
+
+def _dynamic_symbol_addr(t, name):
+    """A synthesized stub + descriptor for a symbol an app looks up at
+    runtime (FindSymbol), allocated in the app heap and registered in
+    the stub map, so calling through the descriptor runs the same
+    by-name dispatch as a statically bound import."""
+    stub_map = getattr(t.process, "ppc_stub_map", None)
+    if stub_map is None:
+        return 0
+    cache = getattr(t.process, "ppc_dynamic_symbols", None)
+    if cache is None:
+        cache = t.process.ppc_dynamic_symbols = {}
+    if name in cache:
+        return cache[name]
+    block = t.process.heap.new_ptr(32, clear=True)
+    if not block:
+        return 0
+    stub_addr = block
+    descriptor_addr = block + 16
+    t.mem.w32(stub_addr, SC_INSTRUCTION)
+    t.mem.w32(descriptor_addr, stub_addr)
+    t.mem.w32(descriptor_addr + 4, t.process.ppc_toc_base or 0)
+    stub_map[stub_addr] = ImportInfo(-2, "", name, 2, False,
+                                     stub_addr=stub_addr,
+                                     descriptor_addr=descriptor_addr)
+    cache[name] = descriptor_addr
+    return descriptor_addr
+
+
+def _get_shared_library(t, cpu):
+    # GetSharedLibrary(ConstStr255Param, long *connID, void **libPtr):
+    # every library is the one we emulate, named by connID 1.  Only an
+    # out-pointer landing in guest RAM is written through (some
+    # callers leave a stale register where an out-pointer would be);
+    # FindSymbol ignores the connID and resolves by name anyway.
+    if _trace_enabled():
+        print(f"PPCGETLIB {_pstr(t, cpu, 1)!r} r4={_arg(cpu, 2):#x} "
+              f"r5={_arg(cpu, 3):#x}", flush=True)
+    for n in (2, 3):
+        out = _arg(cpu, n)
+        if 0x1000 <= out < 0x1000000:
+            t.mem.w32(out, 1)
+    return 0
+
+
+def _find_symbol(t, cpu):
+    # FindSymbol(connID, ConstStr255Param, void **symbol): hand back a
+    # descriptor for a synthesized stub of that name.
+    name = _pstr(t, cpu, 2)
+    addr = _dynamic_symbol_addr(t, name)
+    out = _arg(cpu, 3)
+    if out and addr:
+        t.mem.w32(out, addr)
+    if _trace_enabled():
+        print(f"PPCFINDSYM {name!r} -> {addr:#x}", flush=True)
+    return 0 if addr else -43          # fnfErr
+
+
 def _param_text(t, cpu):
     from ..m68k.glue_dialogs import ParamText
     ParamText(t, _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3), _arg(cpu, 4))
@@ -1887,6 +1973,11 @@ HANDLERS = {
     "TECustomHook": _no_op, "CallUniversalProc": _no_op,
     "PrOpen": _no_op, "PrClose": _no_op, "PrintDefault": _no_op,
     "CurResFile": _cur_res_file, "ParamText": _param_text,
+    "LMGetCurDirStore": _lm_get_cur_dir_store,
+    "LMSetCurDirStore": _lm_set_cur_dir_store,
+    "OpenResFile": _open_res_file, "ShowCursor": _no_op,
+    "SetEntries": _set_entries, "MakeITable": _make_itable,
+    "GetSharedLibrary": _get_shared_library, "FindSymbol": _find_symbol,
     "StopAlert": _stop_alert, "CautionAlert": _caution_alert,
     "NewRoutineDescriptor": _new_routine_descriptor,
     "DisposeRoutineDescriptor": _no_op,
