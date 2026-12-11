@@ -22,6 +22,8 @@ Anything the guest thread reads while the GUI thread may be changing it
 from __future__ import annotations
 
 import contextlib
+import os
+import sys
 import threading
 import time
 from functools import partial
@@ -308,6 +310,8 @@ class Toolbox:
 
     def FindWindow(self, pt: Point) -> tuple[int, WindowRecord | None]:
         part, w = self._gui(self._d.find_window, self._p, pt)
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG FindWindow pt={pt} -> part={part} win={getattr(w,'title',w)}", file=sys.stderr, flush=True)
         if part == k.ASK_WDEF:
             code = self.wdefs.hit(w, pt) if self.wdefs is not None else k.wInContent
             if code == k.wNoHit:
@@ -823,6 +827,8 @@ class Toolbox:
         return int(self._track(*args, serve=serve) or 0)
 
     def MenuKey(self, ch: str | int) -> int:
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG MenuKey ch={ch!r}", file=sys.stderr, flush=True)
         self._p.menu_choice = 0
         if isinstance(ch, int):
             ch = bytes([ch & 0xFF]).decode("mac_roman")

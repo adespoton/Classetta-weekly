@@ -10,6 +10,8 @@ then MenuSelect, and MenuTracker answers that call.
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Callable
@@ -617,6 +619,8 @@ class MenuTracker:
     def start(self) -> None:
         pos = self.display.input.global_pos
         idx = self.bar.cell_at(self.bar.mapFromGlobal(pos))
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG tracker.start pos={pos} local={self.bar.mapFromGlobal(pos)} idx={idx} down={self.display.input.down} sticky_allowed={self.sticky_allowed} bar={self.bar} proc={self.bar.process}", file=sys.stderr, flush=True)
         if idx >= 0:
             self._open(idx)
         if not self.display.input.down:
@@ -665,6 +669,8 @@ class MenuTracker:
                 self._open_sub(item, it.submenu)
 
     def _open_sub(self, item: int, menu_id: int) -> None:
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG open_sub item={item} menu_id={menu_id}", file=sys.stderr, flush=True)
         proc = self.bar.process
         menu = proc.menus.get(menu_id) if proc is not None else None
         if menu is None:
@@ -729,6 +735,8 @@ class MenuTracker:
             self._finish(0)
 
     def release(self, gpos: QPoint) -> None:
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG tracker.release gpos={gpos} menu={self.menu} pulldown={self.pulldown} hilite={getattr(self.pulldown,'hilite',None)} sub={self.sub} subhilite={getattr(self.sub,'hilite',None)} sub_item={self.sub_item} submenuid={getattr(getattr(self.sub,'menu',None),'id',None)} item1={self.menu.item(1) if self.menu else None} done={self.done} blinking={self.blinking}", file=sys.stderr, flush=True)
         if self.blinking or self.done:
             return
         for pd in (self.sub, self.pulldown):
@@ -845,6 +853,8 @@ class MenuTracker:
         self._finish((menu.id & 0xFFFF) << 16 | item if menu else 0)
 
     def _finish(self, result: int) -> None:
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG tracker.finish result={result:#x} disabled={self.disabled:#x}", file=sys.stderr, flush=True)
         if self.done:
             return
         self.done = True

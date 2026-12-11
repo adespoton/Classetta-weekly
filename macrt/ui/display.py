@@ -24,6 +24,7 @@ forward instead), and the trackers answer blocking calls like MenuSelect.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 import traceback
@@ -1304,6 +1305,8 @@ class Display(QObject):
 
     def track_menu(self, proc: Process, pt: Point, ask=None) -> Future | int:
         bar = self.bar_at(pt) or self.default_bar(proc)
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG track_menu pt={pt} bar={bar} barproc={getattr(bar,'process',None)} proc={proc} down={self.input.down} gpos={self.input.global_pos}", file=sys.stderr, flush=True)
         if bar is None or bar.process is not proc:
             return 0
         proc.last_bar = bar
@@ -1645,6 +1648,8 @@ class Display(QObject):
 
     def mouse_down(self, obj: QWidget) -> None:
         gpos = self.input.global_pos
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG mouse_down obj={type(obj).__name__} role={obj.property('macrt_role')} gpos={gpos} mac={self.input.mac_pos} tracker={self.tracker} front={self.front_process} owner={self._owner(obj)}", file=sys.stderr, flush=True)
         if self.tracker is not None:
             # A press in a menu that is down belongs to the menu, not to a
             # window: the auxiliary window in front stays front.
@@ -1749,6 +1754,8 @@ class Display(QObject):
     def key_event(self, ev) -> bool:
         """A key for the screen or a Filer window: True when a Filer menu
         shortcut took it, so the widget it arrived at need not see it."""
+        if os.environ.get("MACRT_MENU_DEBUG"):
+            print(f"MENUDBG key_event type={ev.type()} key={ev.key()} mods={ev.modifiers()} text={ev.text()!r} front={self.front_process} filer={self.front_filer}", file=sys.stderr, flush=True)
         self.input.modifiers = modifiers_from_qt(ev.modifiers(), self.input.down)
         self.system.input.modifiers(self.input.modifiers)
         msg = key_message(ev, self.system.model.keyboard)
