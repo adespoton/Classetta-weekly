@@ -383,16 +383,16 @@ Robustness improvements identified by comparing macrt with ROMAW
   client registration as a no-op success); a `ThemeManager` registry
   reads `thme`/`THEM`/`pltn` theme assets (best-effort name/version
   parse) and `SetTheme`/`GetTheme`/`CopyThemeIdentifier`/`GetThemeBrush`
- /`SetAppearance` are bound as PPC imports. Still to do: full theme
-  rendering (apply theme brushes/colors to control/window drawing),
-  appearance Apple events (`kAEAppearanceChanged`), and automatic
-  discovery of theme assets from guest 'thme' resources and the
-  Appearance folder. Samples: `Gestalt 'appr'` is asked by BBEdit 4.0
-  and Lite 4.6 (MacAddict 004/041), BBEdit 6.x (MacAddict 053/075),
-  GraphicConverter 4.x PPC, QuickTime 4.x, Outlook Express 5,
-  Mailsmith 1.5.1, and many more; BBEdit 4.0 (`1996.FQ3 Apple
-  Technical Coordinator Toolkit`) fails with system error 12
-  (`_Unimplemented`) on some runs and runs on others — a
+  /`SetAppearance` are bound as PPC imports; `discover_theme_assets()`
+  auto-registers 'thme'/'THEM' resources from each app's resource fork
+  at launch (`macrt/process.py`). Still to do: full theme rendering
+  (apply theme brushes/colors to control/window drawing) and appearance
+  Apple events (`kAEAppearanceChanged`). Samples: `Gestalt 'appr'` is
+  asked by BBEdit 4.0 and Lite 4.6 (MacAddict 004/041), BBEdit 6.x
+  (MacAddict 053/075), GraphicConverter 4.x PPC, QuickTime 4.x,
+  Outlook Express 5, Mailsmith 1.5.1, and many more; BBEdit 4.0
+  (`1996.FQ3 Apple Technical Coordinator Toolkit`) fails with system
+  error 12 (`_Unimplemented`) on some runs and runs on others — a
   timing-dependent path worth pinning down.
 - [x] **Networking translation layer: MacTCP, Open Transport, LocalTalk
   and DDP over host serial and Ethernet.** Done: `macrt/opentransport.py`
