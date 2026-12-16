@@ -3705,7 +3705,287 @@ def _handle_control_key(t, cpu):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# MathLib / SANE.  PowerPC floating-point functions take doubles in FPR1,
+# FPR2 and return a double in FPR1 (or an integer in GPR3 for some).
+# ---------------------------------------------------------------------------
+import math as _math
+
+
+def _math_unary(name: str):
+    """A one-argument math function: FPR1 -> FPR1."""
+    fn = getattr(_math, name)
+    def handler(t, cpu):
+        try:
+            cpu.set_f(1, fn(cpu.f(1)))
+        except (ValueError, OverflowError, ZeroDivisionError):
+            cpu.set_f(1, float("nan"))
+        return 0
+    return handler
+
+
+def _math_binary(name: str):
+    """A two-argument math function: FPR1, FPR2 -> FPR1."""
+    fn = getattr(_math, name)
+    def handler(t, cpu):
+        try:
+            cpu.set_f(1, fn(cpu.f(1), cpu.f(2)))
+        except (ValueError, OverflowError, ZeroDivisionError):
+            cpu.set_f(1, float("nan"))
+        return 0
+    return handler
+
+
+def _math_sqrt(t, cpu):
+    try:
+        cpu.set_f(1, _math.sqrt(cpu.f(1)))
+    except ValueError:
+        cpu.set_f(1, 0.0)
+    return 0
+
+
+def _math_pow(t, cpu):
+    try:
+        cpu.set_f(1, _math.pow(cpu.f(1), cpu.f(2)))
+    except (ValueError, OverflowError, ZeroDivisionError):
+        cpu.set_f(1, float("nan"))
+    return 0
+
+
+def _math_ldexp(t, cpu):
+    # ldexp(x, i): double in FPR1, int in GPR3
+    try:
+        cpu.set_f(1, _math.ldexp(cpu.f(1), _s32(cpu.r(3))))
+    except (OverflowError, ValueError):
+        cpu.set_f(1, float("nan"))
+    return 0
+
+
+def _math_frexp(t, cpu):
+    # frexp(x, int *exp): double in FPR1, pointer in GPR3
+    try:
+        m, e = _math.frexp(cpu.f(1))
+        cpu.set_f(1, m)
+        if cpu.r(3):
+            t.mem.w32(cpu.r(3), e & 0xFFFFFFFF)
+    except (ValueError, OverflowError):
+        cpu.set_f(1, 0.0)
+    return 0
+
+
+def _math_modf(t, cpu):
+    # modf(x, double *iptr): double in FPR1, pointer in GPR3
+    try:
+        frac, ip = _math.modf(cpu.f(1))
+        cpu.set_f(1, frac)
+        if cpu.r(3):
+            t.mem.write(cpu.r(3), struct.pack(">d", ip))
+    except (ValueError, OverflowError):
+        cpu.set_f(1, 0.0)
+    return 0
+
+
+def _math_pi(t, cpu):
+    cpu.set_f(1, _math.pi)
+    return 0
+
+
+def _math_nan(t, cpu):
+    cpu.set_f(1, float("nan"))
+    return 0
+
+
+def _math_inf(t, cpu):
+    cpu.set_f(1, float("inf"))
+    return 0
+
+
+def _math_fpclassify(t, cpu):
+    # __fpclassifyd(double) -> int in GPR3
+    x = cpu.f(1)
+    if _math.isnan(x):
+        cpu.set_r(3, 2)
+    elif _math.isinf(x):
+        cpu.set_r(3, 1)
+    elif x == 0:
+        cpu.set_r(3, 0)
+    else:
+        cpu.set_r(3, 3)
+    return 0
+
+
+def _math_pred(t, cpu, pred):
+    cpu.set_r(3, 1 if pred(cpu.f(1)) else 0)
+    return 0
+
+
+def _math_noop(t, cpu):
+    # FPU environment / rounding-mode routines: no-op success
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# SANE decimal conversions (MathLib).  struct decform {char style, char pad,
+# short digits}; struct decimal {char sgn, char pad, short exp,
+# {unsigned char length, unsigned char text[36], unsigned char pad} sig}.
+# The significand's implied decimal point sits after its first digit, so
+# value = (-1)^sgn * 0.d1d2...dn * 10^(exp+1).
+# ---------------------------------------------------------------------------
+SIGDIGLEN = 36
+FLOATDECIMAL, FIXEDDECIMAL = 0, 1
+
+
+def _cstring(t, addr: int, limit: int = 256) -> bytes:
+    out = bytearray()
+    for i in range(limit):
+        b = t.mem.r8(addr + i)
+        if not b:
+            break
+        out.append(b)
+    return bytes(out)
+
+
+def _write_decimal(t, d: int, value: float, style: int, digits: int) -> None:
+    """Format ``value`` into a SANE decimal record at ``d``."""
+    sgn = 1 if value < 0 or (value == 0 and struct.pack(">d", value)[0] & 0x80) else 0
+    x = abs(value)
+    if style == FIXEDDECIMAL:
+        s = f"{x:.{min(digits, 40)}f}"
+    else:
+        s = f"{x:.{min(max(digits, 1), 40)}g}"
+    # Normalise to a digit string and an exponent (implied point after d1).
+    if "e" in s or "E" in s:
+        mant, _, exp_s = s.lower().partition("e")
+        e = int(exp_s)
+    else:
+        mant, e = s, 0
+    intpart, dot, fracpart = mant.partition(".")
+    if intpart.lstrip("0"):
+        digits_s = (intpart + fracpart).lstrip("0")
+        exp10 = len(intpart.lstrip("0")) - 1 + e
+    else:
+        digits_s = fracpart.lstrip("0")
+        lead = len(fracpart) - len(digits_s)
+        exp10 = -lead - 1 + e
+    if not digits_s:
+        digits_s, exp10 = "0", 0
+    digits_s = digits_s[:SIGDIGLEN]
+    t.mem.w8(d, sgn)
+    t.mem.w16(d + 2, exp10 & 0xFFFF)
+    t.mem.w8(d + 4, len(digits_s))
+    t.mem.write(d + 5, digits_s.encode("ascii"))
+
+
+def _decimal_value(t, d: int) -> float:
+    """Decode a SANE decimal record at ``d`` into a float."""
+    sgn = t.mem.r8(d)
+    exp10 = t.mem.r16s(d + 2)
+    n = t.mem.r8(d + 4)
+    text = t.mem.read(d + 5, min(n, SIGDIGLEN)).decode("latin-1", "replace")
+    if not text:
+        return 0.0
+    significand = float(text) / (10.0 ** (len(text) - 1))
+    value = significand * (10.0 ** exp10)
+    return -value if sgn else value
+
+
+def _math_num2dec(t, cpu):
+    # num2dec(const decform *f, double x, decimal *d): f=r3, x=FPR1, d=r4.
+    # A floating-point argument uses FPR1 and does not consume a GPR slot.
+    f = _arg(cpu, 1)
+    style = t.mem.r8(f) if f else FLOATDECIMAL
+    digits = t.mem.r16s(f + 2) if f else 6
+    _write_decimal(t, _arg(cpu, 2), cpu.f(1), style & 0xFF, digits)
+    return 0
+
+
+def _math_dec2num(t, cpu):
+    # dec2num(const decimal *d) -> double in FPR1; d=r3
+    cpu.set_f(1, _decimal_value(t, _arg(cpu, 1)))
+    return 0
+
+
+def _math_dec2str(t, cpu):
+    # dec2str(const decform *f, const decimal *d, char *s): r3,r4,r5
+    f, d, s = _arg(cpu, 1), _arg(cpu, 2), _arg(cpu, 3)
+    style = t.mem.r8(f) if f else FLOATDECIMAL
+    digits = t.mem.r16s(f + 2) if f else 6
+    value = _decimal_value(t, d)
+    if (style & 0xFF) == FIXEDDECIMAL:
+        out = f"{value:.{min(digits, 40)}f}"
+    else:
+        out = f"{value:.{min(max(digits, 1), 40)}g}"
+    t.mem.write(s, out.encode("ascii") + b"\0")
+    return 0
+
+
+def _math_str2dec(t, cpu):
+    # str2dec(const char *s, short *ix, decimal *d, short *valid): r3-r6
+    s, ix, d, valid = (_arg(cpu, n) for n in range(1, 5))
+    raw = _cstring(t, s).decode("latin-1", "replace")
+    import re
+    m = re.match(r"\s*([+-]?)(\d*\.?\d*)([eE][+-]?\d+)?", raw)
+    consumed = m.end() if m and m.group(2) else 0
+    num_s = (m.group(2) or "0") if m else "0"
+    if m and m.group(3):
+        num_s += m.group(3).replace("D", "e").replace("d", "e")
+    try:
+        value = float(num_s)
+    except ValueError:
+        value = 0.0
+    if m and m.group(1) == "-":
+        value = -value
+    _write_decimal(t, d, value, FLOATDECIMAL, SIGDIGLEN)
+    if ix:
+        t.mem.w16(ix, consumed & 0xFFFF)
+    if valid:
+        t.mem.w16(valid, 0 if consumed else 1)  # 0 = valid
+    return 0
+
+
 HANDLERS = {
+    # MathLib / SANE
+    "num2dec": _math_num2dec, "dec2num": _math_dec2num,
+    "dec2str": _math_dec2str, "str2dec": _math_str2dec,
+    "dec2d": _math_dec2num, "dec2f": _math_dec2num,
+    "dec2s": lambda t, c: (c.set_r(3, int(_decimal_value(t, _arg(c, 1))) & 0xFFFF), 0)[1],
+    "dec2l": lambda t, c: (c.set_r(3, int(_decimal_value(t, _arg(c, 1))) & 0xFFFFFFFF), 0)[1],
+    "sqrt": _math_sqrt, "pow": _math_pow,
+    "sin": _math_unary("sin"), "cos": _math_unary("cos"),
+    "tan": _math_unary("tan"), "asin": _math_unary("asin"),
+    "acos": _math_unary("acos"), "atan": _math_unary("atan"),
+    "sinh": _math_unary("sinh"), "cosh": _math_unary("cosh"),
+    "tanh": _math_unary("tanh"),
+    "exp": _math_unary("exp"), "log": _math_unary("log"),
+    "log10": _math_unary("log10"), "log2": _math_unary("log2"),
+    "exp2": _math_unary("exp2"), "expm1": _math_unary("expm1"),
+    "log1p": _math_unary("log1p"),
+    "floor": _math_unary("floor"), "ceil": _math_unary("ceil"),
+    "trunc": _math_unary("trunc"), "fabs": _math_unary("fabs"),
+    "rint": lambda t, c: (c.set_f(1, float(_math.rint(c.f(1)))), 0)[1],
+    "round": lambda t, c: (c.set_f(1, float(_math.floor(c.f(1) + 0.5))), 0)[1],
+    "atan2": _math_binary("atan2"), "fmod": _math_binary("fmod"),
+    "remainder": _math_binary("remainder"),
+    "ldexp": _math_ldexp, "frexp": _math_frexp, "modf": _math_modf,
+    "pi": _math_pi, "nan": _math_nan, "__inf": _math_inf,
+    "__fpclassifyd": _math_fpclassify,
+    "__isfinited": lambda t, c: _math_pred(t, c, lambda x: not (_math.isnan(x) or _math.isinf(x))),
+    "__isnand": lambda t, c: _math_pred(t, c, _math.isnan),
+    "__isnan": lambda t, c: _math_pred(t, c, _math.isnan),
+    "__signbitd": lambda t, c: _math_pred(t, c, lambda x: _math.copysign(1.0, x) < 0),
+    "copysign": _math_binary("copysign"),
+    "fmax": lambda t, c: (c.set_f(1, max(c.f(1), c.f(2))), 0)[1],
+    "fmin": lambda t, c: (c.set_f(1, min(c.f(1), c.f(2))), 0)[1],
+    "scalb": _math_ldexp,
+    "logb": lambda t, c: (c.set_f(1, float(_math.floor(_math.log2(abs(c.f(1)))))), 0)[1],
+    "compound": lambda t, c: (c.set_f(1, c.f(1) * c.f(2)), 0)[1],
+    "rinttol": lambda t, c: (c.set_r(3, int(_math.rint(c.f(1))) & 0xFFFFFFFF), 0)[1],
+    "roundtol": lambda t, c: (c.set_r(3, int(_math.floor(c.f(1) + 0.5)) & 0xFFFFFFFF), 0)[1],
+    "remquo": _math_noop, "annuity": _math_noop, "randomx": _math_noop,
+    "fesetround": _math_noop, "fegetround": _math_noop,
+    "fetestexcept": _math_noop, "feclearexcept": _math_noop,
+    "dtox80": _math_noop, "x80told": _math_noop, "ldtox80": _math_noop,
+    "x80tod": _math_noop,
     # AppearanceLib (Mac OS 8/9 Platinum look and theme assets)
     "RegisterAppearanceClient": _appearance_register,
     "UnregisterAppearanceClient": _appearance_unregister,
