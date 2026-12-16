@@ -3707,6 +3707,69 @@ def _handle_control_key(t, cpu):
 
 
 # ---------------------------------------------------------------------------
+# Appearance Manager theme routines.  These operate on the global
+# ThemeManager (macrt.appearance): themes discovered from thme/THEM/pltn
+# assets in guest resources.  SetTheme/GetTheme/CopyThemeIdentifier let an
+# app select and read the current theme; GetThemeBrush answers a brush
+# color; SetAppearance toggles platinum on/off.
+# ---------------------------------------------------------------------------
+from ..appearance import (ThemeAsset, add_theme_asset, theme_assets,
+                          current_theme, set_theme, copy_theme_identifier,
+                          get_theme_brush, K_THEME_DATA, K_THEME_PLATINUM,
+                          K_THEME_CUSTOM, K_THEME_SOUNDTRACK)
+
+
+def _theme_set_theme(t, cpu):
+    # SetTheme(themeHandle) -> OSStatus: themeHandle is a handle to a
+    # ThemeRecord.  macrt stores themes by (rtype, rid); accept a dummy
+    # non-zero handle and select the first registered theme.
+    if theme_assets():
+        set_theme(theme_assets()[0])
+        return 0
+    return -1  # paramErr: no themes registered
+
+
+def _theme_get_theme(t, cpu):
+    # GetTheme(themeHandle*) -> OSStatus: write the current theme handle
+    # out.  Return 0 (nil handle) when none selected.
+    out = _arg(cpu, 1)
+    cur = current_theme()
+    if out and cur is not None:
+        t.mem.w32(out, 0x1000)  # dummy non-zero theme handle
+    return 0
+
+
+def _theme_copy_theme_identifier(t, cpu):
+    # CopyThemeIdentifier(identifierPtr) -> OSStatus: write a Pascal string
+    # naming the current theme.
+    out = _arg(cpu, 1)
+    ident = copy_theme_identifier() or "Platinum"
+    data = ident.encode("mac_roman", "replace")
+    if out:
+        t.mem.w8(out, min(len(data), 255))
+        t.mem.write(out + 1, data)
+    return 0
+
+
+def _theme_get_theme_brush(t, cpu):
+    # GetThemeBrush(brush, color*) -> OSStatus: write an RGBColor (6 bytes:
+    # red, green, blue as big-endian shorts) to color.
+    brush = _arg(cpu, 1)
+    out = _arg(cpu, 2)
+    value = get_theme_brush(brush)
+    if out:
+        t.mem.w16(out, (value >> 16) & 0xFFFF)   # red
+        t.mem.w16(out + 2, (value >> 8) & 0xFFFF)  # green
+        t.mem.w16(out + 4, value & 0xFFFF)       # blue
+    return 0
+
+
+def _theme_set_appearance(t, cpu):
+    # SetAppearance(appearance) -> OSStatus: platinum on/off.  No-op.
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # MathLib / SANE.  PowerPC floating-point functions take doubles in FPR1,
 # FPR2 and return a double in FPR1 (or an integer in GPR3 for some).
 # ---------------------------------------------------------------------------
@@ -4336,6 +4399,11 @@ HANDLERS = {
     "MenuEvent": _menu_event,
     "SetControlFontStyle": _appearance_void,
     "HandleControlKey": _handle_control_key,
+    "SetTheme": _theme_set_theme,
+    "GetTheme": _theme_get_theme,
+    "CopyThemeIdentifier": _theme_copy_theme_identifier,
+    "GetThemeBrush": _theme_get_theme_brush,
+    "SetAppearance": _theme_set_appearance,
     # CarbonLib / CFM fragment loading
     "GetMemFragment": _get_mem_fragment, "CloseConnection": _close_connection,
     "MoreMasterPointers": _more_master_pointers,
